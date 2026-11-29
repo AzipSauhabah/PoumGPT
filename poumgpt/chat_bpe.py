@@ -38,7 +38,7 @@ def construire_prompt(messages):
     return "\n".join(lignes)
 
 
-def repondre(modele, tokenizer, prompt, appareil, contexte, bos, eos, maximum, temperature, top_k, ui):
+def repondre(modele, tokenizer, prompt, appareil, contexte, bos, eos, maximum, temperature, top_k, ui, no_repeat_ngram_size=3):
     tous_ids = tokenizer.encode(prompt).ids
     place_reponse = max(min(maximum, contexte - 2), contexte // 2)
     place_prompt = max(1, contexte - place_reponse - 1)
@@ -58,6 +58,15 @@ def repondre(modele, tokenizer, prompt, appareil, contexte, bos, eos, maximum, t
             # Empêche EOS de couper une réponse après un simple espace ou saut de ligne.
             if etape < min(4, maximum):
                 logits[eos] = float("-inf")
+            if no_repeat_ngram_size >= 2 and len(ids_generes) >= no_repeat_ngram_size - 1:
+                prefixe = ids_generes[-(no_repeat_ngram_size - 1):]
+                interdits = set()
+                fin = len(ids_generes) - no_repeat_ngram_size + 1
+                for debut in range(max(0, fin)):
+                    if ids_generes[debut:debut + no_repeat_ngram_size - 1] == prefixe:
+                        interdits.add(ids_generes[debut + no_repeat_ngram_size - 1])
+                if interdits:
+                    logits[list(interdits)] = float("-inf")
             if top_k > 0:
                 seuil = torch.topk(logits, min(top_k, logits.numel())).values[-1]
                 logits[logits < seuil] = float("-inf")
@@ -81,9 +90,10 @@ def main():
     analyseur.add_argument("--maximum", type=int, default=80)
     analyseur.add_argument("--temperature", type=float, default=0.8)
     analyseur.add_argument("--top-k", type=int, default=40)
+    analyseur.add_argument("--no-repeat-ngram-size", type=int, default=3)
     args = analyseur.parse_args()
-    if args.maximum <= 0 or args.temperature <= 0 or args.top_k < 0:
-        raise ValueError("maximum et temperature doivent être positifs; top-k ne peut pas être négatif.")
+    if args.maximum <= 0 or args.temperature <= 0 or args.top_k < 0 or args.no_repeat_ngram_size < 0:
+        raise ValueError("maximum et temperature doivent être positifs; top-k et n-gram ne peuvent pas être négatifs.")
     if not args.checkpoint.is_file() or not args.tokenizer.is_file():
         raise FileNotFoundError("Le checkpoint ou le tokenizer demandé est introuvable.")
 
@@ -157,7 +167,7 @@ def main():
             prompt = construire_prompt(messages)
             reponse, derniere_stats = repondre(
                 modele, tokenizer, prompt, appareil, contexte, bos, eos,
-                args.maximum, args.temperature, args.top_k, ui,
+                args.maximum, args.temperature, args.top_k, ui, args.no_repeat_ngram_size,
             )
             messages.append({"role": "assistant", "content": reponse})
             sauvegarder_messages(args.conversation, messages)

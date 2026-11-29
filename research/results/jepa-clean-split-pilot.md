@@ -150,3 +150,12 @@ python -m poumgpt.chat_bpe --checkpoint checkpoints/dialogue_full_s42_classique_
 ```
 
 Use `/reset` before comparing prompts so old greetings and generated answers do not occupy the context window.
+
+
+## Decoding sanity check: low temperature and repetition
+
+The user observed the generated phrase “Le chien est un chien qui est un chien” at temperature 0.2. An exact search in the 10M-character corpus found no occurrence of that sentence or of “le chien est un chien”; the individual words occur, so the phrase is consistent with token-by-token recombination rather than exact phrase retrieval.
+
+With the same 5,000-update checkpoint, prompt `ça va ?`, and fixed seed on CPU, temperature 0.2 produced “Je suis désolé.” while temperature 0.8 produced “Afin d'accéder à un ordinateur, il existe un algorithme de l'atmosphère.” This one-prompt comparison shows that sampling changes the continuation; neither answer demonstrates that the model understood the question. For this checkpoint, lowering temperature can make a high-probability loop more likely, so it should not be presented as a quality fix.
+
+A configurable no-repeat BPE-ngram mask was added to the chat as a decoding experiment. On three fixed-seed `bonjour` samples at temperature 0.8, the size-3 mask did not change the generated text. It can block an exact repeated three-token continuation when one occurs, but it does not add meaning or factual knowledge. We therefore record it as a presentation heuristic, not a model-quality result.
