@@ -160,22 +160,34 @@ Je n'ai pas accès au PC distant. Pour connaître son GPU et sa VRAM, lancer `nv
 
 ### Mélanger des corpus Hugging Face
 
-Le script `poumgpt.extraire_mix` lit en flux, sans télécharger les jeux entiers, trois sources françaises : [FineWeb-2, configuration fra_Latn](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2), [French-PD-Books](https://huggingface.co/datasets/PleIAs/French-PD-Books) et [French-Science-Commons](https://huggingface.co/datasets/PleIAs/French-Science-Commons). FineWeb-2 contient du web issu de CommonCrawl et sa fiche indique la licence ODC-By ; le jeu scientifique contient des pages OCR avec des licences et conditions par document. Le script ne prend pour celui-ci que les entrées identifiées en français, sous CC0, CC-BY, CC-BY-SA ou Licence Ouverte, et sans texte supplémentaire dans `terms`. Les livres sont issus du domaine public. Les cartes des jeux décrivent aussi leurs limites : bruit du web, OCR imparfait et métadonnées de droits à conserver.
+Le script `poumgpt.extraire_mix` lit en flux, sans télécharger les jeux entiers, quatre sources françaises : [FineWeb-2, configuration fra_Latn](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2), [French-PD-Books](https://huggingface.co/datasets/PleIAs/French-PD-Books), [French-Science-Commons](https://huggingface.co/datasets/PleIAs/French-Science-Commons) et [Wikipédia français](https://huggingface.co/datasets/wikimedia/wikipedia). Le sous-ensemble Wikipédia est le dump `20231101.fr`, composé d'articles nettoyés avec un champ titre et texte. Son contenu est annoncé sous CC-BY-SA 3.0 et GFDL : il faut respecter les obligations d'attribution et de partage à l'identique. FineWeb-2 vient de CommonCrawl et sa fiche indique ODC-By ; le jeu scientifique contient des pages OCR avec licences et conditions par document. Le script ne prend pour celui-ci que les entrées françaises sous CC0, CC-BY, CC-BY-SA ou Licence Ouverte et sans condition additionnelle dans `terms`. Les livres sont du domaine public selon leur fiche. Les sources ont des limites : bruit du web, erreurs OCR et licences à respecter.
 
-Pour une première expérience bornée, extraire jusqu'à 5 millions de caractères par source (15 millions au total) :
+Pour une première expérience bornée, extraire jusqu'à 5 millions de caractères par source (20 millions au total avec les quatre sources) :
 
 ```bash
 python -m poumgpt.extraire_mix --quota-par-source 5000000
 ```
 
-Le corpus apparaît dans `data/corpus_mix_15m.txt`; le fichier `.sources.json` garde les sources et les volumes réels. Le mode streaming évite de demander le corpus complet, mais Hugging Face doit tout de même transférer les fragments nécessaires à la lecture. Cette taille sert à comparer le pipeline, pas à entraîner un modèle de plusieurs milliards de paramètres.
+Le corpus apparaît dans `data/corpus_mix_20m.txt`; le fichier `.sources.json` garde les sources, licences et volumes réels. Le mode streaming évite de demander les jeux complets, mais Hugging Face transfère tout de même les fragments nécessaires à la lecture. Cette taille sert à comparer le pipeline, pas à entraîner complètement un modèle de plusieurs milliards de paramètres.
 
 Un premier échantillon est déjà présent localement dans `data/corpus_mix_30m.txt` : 10 millions de caractères par source, soit 30 millions au total et 9 682 888 tokens avec le tokenizer BPE actuel. Les données sous `data/` sont ignorées par Git ; pour les récupérer sur une autre machine, relancer la commande d'extraction.
+
+Pour ajouter Wikipédia au mélange existant et obtenir `data/corpus_mix_40m.txt` :
+
+```bash
+python -m poumgpt.extraire_mix --sources fineweb2 livres science wikipedia --quota-par-source 10000000
+```
+
+Pour comparer l'effet de cette source, le même tokenizer BPE de base peut être gardé et les poids réinitialisés dans un checkpoint neuf. On conserve ainsi le vocabulaire de 8 000 tokens et l'architecture de 29,4 millions de paramètres ; seul le corpus d'entraînement s'agrandit de 10 millions de caractères. La validation porte sur le corpus de chaque expérience, donc ses pertes ne sont pas un test strictement identique ; on compare aussi les générations et la tendance des pertes.
+
+```bash
+python -m poumgpt.pretrain_bpe --corpus data/corpus_mix_40m.txt --tokenizer data/tokenizer_mix.json --checkpoint checkpoints/gpt_30m_wikipedia.pth --largeur 512 --blocs 8 --tetes 8 --contexte 256 --etapes 5000
+```
 
 Pour entraîner un **nouveau petit checkpoint depuis zéro** sur ce mélange, sans toucher au checkpoint actuel :
 
 ```bash
-python -m poumgpt.pretrain_bpe --corpus data/corpus_mix_15m.txt --tokenizer data/tokenizer_mix.json --checkpoint checkpoints/gpt_mix_5m.pth --recommencer --etapes 5000
+python -m poumgpt.pretrain_bpe --corpus data/corpus_mix_20m.txt --tokenizer data/tokenizer_mix.json --checkpoint checkpoints/gpt_mix_5m.pth --recommencer --etapes 5000
 ```
 
 ### Choisir et estimer la taille du modèle

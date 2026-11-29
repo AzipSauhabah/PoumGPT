@@ -15,6 +15,12 @@ LICENCES_SCIENCE_AUTORISEES = (
     "licence-ouverte",
     "etalab",
 )
+LICENCES_SOURCES = {
+    "fineweb2": "ODC-By 1.0 (jeu dérivé de CommonCrawl)",
+    "livres": "textes du domaine public selon la fiche du jeu",
+    "science": "licences libres filtrées par ligne ; termes additionnels exclus",
+    "wikipedia": "CC-BY-SA 3.0 et GFDL ; attribution et partage à l'identique à respecter",
+}
 
 
 def documents(source: str):
@@ -50,6 +56,17 @@ def documents(source: str):
                 licence.startswith(prefix) for prefix in LICENCES_SCIENCE_AUTORISEES
             ) and not conditions:
                 yield ligne.get("text", "")
+    elif source == "wikipedia":
+        lignes = load_dataset(
+            "wikimedia/wikipedia",
+            name="20231101.fr",
+            split="train",
+            streaming=True,
+        )
+        for ligne in lignes:
+            titre = str(ligne.get("title", "")).strip()
+            texte = str(ligne.get("text", "")).strip()
+            yield f"{titre}\n{texte}" if titre else texte
     else:
         raise ValueError(f"Source inconnue : {source}")
 
@@ -108,6 +125,7 @@ def extraire(sources: list[str], quota: int, sortie: Path) -> None:
     manifeste = {
         "corpus": str(sortie.name),
         "sources_huggingface": sources,
+        "licences_indiquees": {source: LICENCES_SOURCES[source] for source in sources},
         "caracteres_par_source": totaux,
         "filtre_licences_science": list(LICENCES_SCIENCE_AUTORISEES),
         "methode": "streaming entrelacé, quota de caractères égal par source",
@@ -128,7 +146,7 @@ def main() -> None:
     analyseur.add_argument(
         "--sources",
         nargs="+",
-        choices=("fineweb2", "livres", "science"),
+        choices=("fineweb2", "livres", "science", "wikipedia"),
         default=("fineweb2", "livres", "science"),
     )
     analyseur.add_argument("--quota-par-source", type=int, default=5_000_000)
