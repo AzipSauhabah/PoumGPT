@@ -1,0 +1,1 @@
+"""Modules pédagogiques de PoumGPT."""
