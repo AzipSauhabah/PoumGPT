@@ -1,12 +1,10 @@
-import math
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 
 class AttentionCausale(nn.Module):
-    def __init__(self, largeur: int, tetes: int, contexte: int, dropout: float):
+    def __init__(self, largeur: int, tetes: int, dropout: float):
         super().__init__()
         if largeur % tetes != 0:
             raise ValueError("La largeur doit être divisible par le nombre de têtes.")
@@ -16,8 +14,6 @@ class AttentionCausale(nn.Module):
         self.qkv = nn.Linear(largeur, 3 * largeur)
         self.projection = nn.Linear(largeur, largeur)
         self.dropout = nn.Dropout(dropout)
-        masque = torch.triu(torch.ones(contexte, contexte, dtype=torch.bool), diagonal=1)
-        self.register_buffer("masque_futur", masque, persistent=False)
 
     def forward(self, x):
         lot, longueur, largeur = x.shape
@@ -29,19 +25,24 @@ class AttentionCausale(nn.Module):
             ).transpose(1, 2)
 
         q, k, v = map(separer_tetes, (q, k, v))
-        scores = q @ k.transpose(-2, -1) / math.sqrt(self.dimension_tete)
-        scores = scores.masked_fill(self.masque_futur[:longueur, :longueur], float("-inf"))
-        poids = self.dropout(F.softmax(scores, dim=-1))
-        sortie = poids @ v
+        # SDPA calcule l'attention causale sans construire explicitement
+        # toute la matrice des scores; PyTorch choisit le noyau adapté à l'appareil.
+        sortie = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            dropout_p=self.dropout.p if self.training else 0.0,
+            is_causal=True,
+        )
         sortie = sortie.transpose(1, 2).contiguous().view(lot, longueur, largeur)
         return self.dropout(self.projection(sortie))
 
 
 class BlocGPT(nn.Module):
-    def __init__(self, largeur: int, tetes: int, contexte: int, dropout: float):
+    def __init__(self, largeur: int, tetes: int, dropout: float):
         super().__init__()
         self.norme1 = nn.LayerNorm(largeur)
-        self.attention = AttentionCausale(largeur, tetes, contexte, dropout)
+        self.attention = AttentionCausale(largeur, tetes, dropout)
         self.norme2 = nn.LayerNorm(largeur)
         self.reseau = nn.Sequential(
             nn.Linear(largeur, 4 * largeur),
@@ -78,7 +79,7 @@ class GPTBPE(nn.Module):
         self.positions = nn.Embedding(contexte, largeur)
         self.blocs = nn.Sequential(
             *[
-                BlocGPT(largeur, tetes, contexte, dropout)
+                BlocGPT(largeur, tetes, dropout)
                 for _ in range(blocs)
             ]
         )

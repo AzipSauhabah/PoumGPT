@@ -1,12 +1,14 @@
 # PoumGPT
 
-PoumGPT est un projet pédagogique pour comprendre, par petites étapes, comment on construit un modèle de langage depuis une initialisation aléatoire. Le projet privilégie l'observation et l'explication : chaque changement doit être compris, lancé et observé avant de passer au suivant.
+Copyright © 2026 A. Sauhabah.
+
+PoumGPT est un projet pédagogique pour comprendre, par petites étapes, comment on construit un modèle de langage depuis une initialisation aléatoire. L'objectif à terme est de construire un modèle de plusieurs milliards de paramètres, sans partir des poids d'un autre modèle. Le projet privilégie l'observation et l'explication : chaque changement doit être compris, lancé et observé avant de passer au suivant.
 
 ## Objectif
 
 Construire progressivement un mini-modèle qui prédit le prochain caractère, puis le rapprocher d'un assistant conversationnel en étudiant les rôles de messages, la fenêtre de contexte, les données de dialogue et l'évaluation.
 
-PoumGPT est une expérience d'apprentissage. Il ne comprend pas les phrases et ne rivalise pas avec Qwen, Ministral ou ChatGPT.
+PoumGPT est une expérience d'apprentissage. Les petits checkpoints actuels ne comprennent pas encore les phrases et ne rivalisent pas avec Qwen, Ministral ou ChatGPT ; la cible multi-milliards est un objectif de construction et d'apprentissage à long terme.
 
 ## Architecture du projet
 
@@ -16,6 +18,9 @@ PoumGPT/
 │   ├── chat.py        chargement du checkpoint, conversation et génération
 │   ├── train.py       boucle d'entraînement et sauvegarde
 │   ├── extraire.py    extraction d'un livre du jeu de données
+│   ├── extraire_mix.py mélange borné de sources Hugging Face en streaming
+│   ├── pretrain_bpe.py préentraînement GPT BPE, réglage de taille et estimation mémoire
+│   ├── gpt_bpe.py     architecture GPT causale écrite avec les briques PyTorch
 │   ├── modele.py      bloc Transformer et mini-Transformer
 │   ├── tokenizer.py   tokenizer caractère par caractère
 │   └── terminal_ui.py interface Rich, statistiques et mascotte PoumGPT
@@ -143,21 +148,62 @@ Le nouveau run n'utilise pour l'instant **qu'un seul corpus** : `data/corpus_100
 1. **Apprendre le tokenizer.** `tokenizers` apprend un vocabulaire BPE de 8 000 entrées sur le texte : il regroupe les octets fréquents en morceaux réutilisables (lettres, terminaisons, mots fréquents). Le vocabulaire est appris sur ce corpus, pas copié d'un autre modèle.
 2. **Transformer le texte en nombres.** Chaque morceau devient un identifiant. Le fichier donne environ 30,8 millions de tokens BPE. Le code réserve les derniers 2 % des identifiants pour suivre une perte de validation ; les poids ne sont entraînés que sur les premiers 98 %. Le tokenizer est appris avant cette séparation et voit donc tout le fichier ; la validation est tenue à l'écart des poids du GPT, mais pas strictement inconnue du tokenizer.
 3. **Échantillonner des exemples.** À chaque étape, le code choisit 16 fenêtres de 257 identifiants dans la partie entraînement. Pour chaque fenêtre, `x` contient les 256 premiers tokens et `y` les mêmes tokens décalés d'un cran. Exemple : `x = [A, B, C]`, `y = [B, C, D]`.
-4. **Calculer une prédiction causale.** Le Transformer possède 4 blocs, 4 têtes d'attention, une largeur de 256 et une fenêtre de 256 tokens. Le masque causal empêche chaque position de regarder les tokens qui viennent après elle. Chaque bloc combine attention, résidus, normalisation et un réseau feed-forward. L'embedding des tokens sert aussi de matrice de sortie.
-5. **Mesurer l'erreur et apprendre.** La fonction de perte est l'entropie croisée entre les distributions prédites et le vrai prochain token. La rétropropagation calcule l'effet de cette erreur sur les poids ; AdamW les ajuste. À l'étape zéro, les poids du nouveau modèle sont initialisés au hasard. MPS exécute les opérations du modèle sur le GPU Apple.
+4. **Calculer une prédiction causale.** Le Transformer possède 4 blocs, 4 têtes d'attention, une largeur de 256 et une fenêtre de 256 tokens. L'attention causale empêche chaque position de regarder les tokens qui viennent après elle. Chaque bloc combine attention, résidus, normalisation et un réseau feed-forward. L'embedding des tokens sert aussi de matrice de sortie. L'attention passe par `scaled_dot_product_attention`, qui laisse PyTorch choisir le noyau disponible sur l'appareil au lieu de matérialiser nous-mêmes la matrice complète des scores.
+5. **Mesurer l'erreur et apprendre.** La fonction de perte est l'entropie croisée entre les distributions prédites et le vrai prochain token. La rétropropagation calcule l'effet de cette erreur sur les poids ; AdamW les ajuste. À l'étape zéro, les poids du nouveau modèle sont initialisés au hasard. Les identifiants du corpus sont stockés en entiers 32 bits (au lieu de 64) et les lots seuls sont convertis pour l'embedding. MPS exécute les opérations du modèle sur le GPU Apple.
 6. **Vérifier et sauvegarder.** Toutes les 250 étapes, le programme mesure la perte sur des fenêtres d'entraînement et de validation, puis sauvegarde poids et état de l'optimiseur dans `checkpoints/gpt_bpe.pth`. Une perte qui baisse signifie que le prochain token est mieux prédit sur ces textes ; cela ne prouve pas encore que le modèle sache répondre à une question.
 
 ### Quel processeur exécute les calculs ?
 
-`poumgpt/appareil.py` choisit automatiquement CUDA, puis MPS, puis CPU. Sur le Mac M5 Max, PyTorch ne trouve pas CUDA et choisit MPS. Les 48 Go sont de la mémoire unifiée partagée par le CPU et le GPU Apple, pas 48 Go de VRAM distincte. Sur un PC NVIDIA, si PyTorch a été installé avec le support CUDA, `torch.cuda.is_available()` devient vrai et le modèle ainsi que chaque lot sont envoyés sur la carte avec `.to("cuda")`. La lecture du fichier et la tokenisation se font encore côté CPU ; les calculs lourds du Transformer se font sur le GPU.
+`poumgpt/appareil.py` choisit automatiquement CUDA, puis MPS, puis CPU. Sur le Mac M5 Max, PyTorch ne trouve pas CUDA et choisit MPS. MPS est le backend Metal de PyTorch pour le GPU Apple. Les 48 Go sont de la mémoire unifiée partagée par le CPU et le GPU, pas 48 Go de VRAM distincte. Les 30,8 millions d'identifiants du corpus utilisent maintenant environ 117 Mio en `int32`, contre environ 235 Mio en `int64`. Sur MPS, ils restent côté GPU après un transfert unique ; sur CUDA, ils restent en RAM CPU et seuls les mini-lots sont transférés. La lecture du fichier et la tokenisation se font encore côté CPU ; les calculs lourds du Transformer se font sur le GPU.
 
 Je n'ai pas accès au PC distant. Pour connaître son GPU et sa VRAM, lancer `nvidia-smi` dans PowerShell ou un terminal Linux. Il faudra créer un environnement Python séparé sur ce PC, installer la version PyTorch CUDA correspondant à son système et vérifier `torch.cuda.is_available()`. Utiliser le sélecteur officiel PyTorch pour obtenir la bonne commande : [installation locale PyTorch](https://pytorch.org/get-started/locally/). Les dossiers `data/` et `checkpoints/` sont ignorés par Git ; pour reprendre l'entraînement sur une autre machine, y copier `corpus_100m.txt`, `tokenizer_bpe.json` et `gpt_bpe.pth`. Le code sélectionnera alors CUDA sur le PC ou MPS sur le Mac.
 
-Pour plusieurs corpus, la prochaine évolution sera de construire un mélange explicite — par exemple livres, encyclopédies et code — avec une proportion définie pour chacun. Il faudra l'indiquer dans ce README, car le choix et le poids de chaque source changent ce que le modèle apprend.
+### Mélanger des corpus Hugging Face
+
+Le script `poumgpt.extraire_mix` lit en flux, sans télécharger les jeux entiers, trois sources françaises : [FineWeb-2, configuration fra_Latn](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2), [French-PD-Books](https://huggingface.co/datasets/PleIAs/French-PD-Books) et [French-Science-Commons](https://huggingface.co/datasets/PleIAs/French-Science-Commons). FineWeb-2 contient du web issu de CommonCrawl et sa fiche indique la licence ODC-By ; le jeu scientifique contient des pages OCR avec des licences et conditions par document. Le script ne prend pour celui-ci que les entrées identifiées en français, sous CC0, CC-BY, CC-BY-SA ou Licence Ouverte, et sans texte supplémentaire dans `terms`. Les livres sont issus du domaine public. Les cartes des jeux décrivent aussi leurs limites : bruit du web, OCR imparfait et métadonnées de droits à conserver.
+
+Pour une première expérience bornée, extraire jusqu'à 5 millions de caractères par source (15 millions au total) :
+
+```bash
+python -m poumgpt.extraire_mix --quota-par-source 5000000
+```
+
+Le corpus apparaît dans `data/corpus_mix_15m.txt`; le fichier `.sources.json` garde les sources et les volumes réels. Le mode streaming évite de demander le corpus complet, mais Hugging Face doit tout de même transférer les fragments nécessaires à la lecture. Cette taille sert à comparer le pipeline, pas à entraîner un modèle de plusieurs milliards de paramètres.
+
+Un premier échantillon est déjà présent localement dans `data/corpus_mix_30m.txt` : 10 millions de caractères par source, soit 30 millions au total et 9 682 888 tokens avec le tokenizer BPE actuel. Les données sous `data/` sont ignorées par Git ; pour les récupérer sur une autre machine, relancer la commande d'extraction.
+
+Pour entraîner un **nouveau petit checkpoint depuis zéro** sur ce mélange, sans toucher au checkpoint actuel :
+
+```bash
+python -m poumgpt.pretrain_bpe --corpus data/corpus_mix_15m.txt --tokenizer data/tokenizer_mix.json --checkpoint checkpoints/gpt_mix_5m.pth --recommencer --etapes 5000
+```
+
+### Choisir et estimer la taille du modèle
+
+La largeur et le nombre de blocs sont maintenant réglables. Avant d'allouer de la mémoire, `--estimation-seule` calcule le nombre de paramètres sans créer le réseau ni charger le corpus. Exemple d'une architecture d'environ 1,02 milliard de paramètres avec un vocabulaire de 8 000 tokens :
+
+```bash
+python -m poumgpt.pretrain_bpe --estimation-seule --largeur 2048 --blocs 20 --tetes 16 --contexte 256
+```
+
+Cette commande est une estimation, **pas une recommandation de lancer l'entraînement sur le Mac**. Avec FP32 et AdamW, un milliard de paramètres demande déjà environ 15 Gio pour les seuls poids, gradients et états de l'optimiseur ; il faut ajouter les activations, les lots et les tampons MPS. En outre, les quelque 30,8 millions de tokens BPE du corpus actuel sont très loin des dizaines de milliards de tokens nécessaires pour entraîner complètement un modèle de cette taille. La règle de calcul Chinchilla est un repère empirique, pas une loi universelle : elle montre que paramètres et données doivent croître ensemble.
+
+À titre de repère, le modèle actuel fait environ 5,27 millions de paramètres. Le chemin pédagogique vers la cible est : mesurer ce modèle, créer un checkpoint séparé de quelques dizaines de millions de paramètres, apprendre à lire les coûts mémoire et calcul, puis augmenter architecture et corpus ensemble, en ajoutant les optimisations après mesure. Les paramètres du checkpoint existant ne changent pas quand on passe les options `--largeur`, `--blocs`, `--tetes` ou `--contexte` ; une architecture différente nécessite un checkpoint distinct et une initialisation depuis zéro.
+
+### Optimisations inspirées des travaux récents
+
+- **Attention économe en mémoire.** Nous utilisons maintenant l'API SDPA de PyTorch. Elle garde la même formule d'attention causale, mais laisse PyTorch choisir un noyau adapté au matériel. L'idée générale rejoint les travaux sur FlashAttention, qui réduisent les lectures et écritures de mémoire intermédiaire. La variante FlashAttention-3 du papier vise les GPU NVIDIA Hopper ; nous ne prétendons pas la faire tourner sur MPS. PyTorch documente ses implémentations disponibles selon les appareils.
+- **Stockage du corpus.** Les identifiants BPE tiennent en `int32` ; cela divise par deux leur stockage comparé à `int64`. Seuls les mini-lots sont convertis en indices `int64` avant l'embedding.
+- **Compression du contexte chez DeepSeek.** Le rapport DeepSeek-V4.1-Flash (2026) décrit CSA2, qui réutilise des caches clé-valeur entre couches, et un cache FP4 ; ses gains ciblent les contextes jusqu'à un million de tokens. Cela compresse l'état conservé pendant la génération, pas le corpus d'entraînement. Notre chat n'a pas encore de cache clé-valeur et n'utilise que 256 tokens de contexte, donc ce gain serait prématuré ici. MLA dans V3/V4 cible aussi principalement ce cache d'inférence.
+- **MoE.** DeepSeek active seulement une partie de ses experts pour chaque token, ce qui peut diminuer le calcul par token. Les poids de tous les experts doivent toutefois être disponibles ; un MoE ne fait pas tenir automatiquement un gros modèle en mémoire pendant l'entraînement sur un Mac. On conserve un réseau dense compréhensible avant de tenter une version MoE.
+- **Précision FP8.** DeepSeek-V3 rapporte un entraînement FP8 sur matériel adapté. Ce n'est pas un réglage à activer aveuglément sur MPS ; on conserve FP32 tant que la précision et la vitesse de la configuration locale n'ont pas été mesurées.
+- **Muon.** Un travail de 2025 rapporte des gains de calcul par rapport à AdamW sur des modèles et tailles de lots testés. C'est une piste à comparer plus tard sur le même modèle, le même corpus, les mêmes lots et le même budget d'étapes ; ce résultat n'assure pas un gain sur MPS.
+
+Sources de recherche et documentation primaire : [DeepSeek-V4.1-Flash (2026)](https://arxiv.org/abs/2609.19969), [DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437), [Practical Efficiency of Muon for Pretraining](https://arxiv.org/abs/2505.02222), [Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556), [FlashAttention-3](https://arxiv.org/abs/2407.08608), [API SDPA de PyTorch](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html).
 
 ### État du run depuis zéro
 
-Le checkpoint `checkpoints/gpt_bpe.pth` a été préentraîné pendant **20 000 étapes** sur ce seul corpus. La perte observée sur les fenêtres de validation est passée d'environ **9,03 avant apprentissage à 3,44** à l'étape 20 000. Une génération commence par « Il était une fois la nature que la loi ne laissait pas… » : elle contient des enchaînements plus proches du français que le mini-modèle caractère, mais le sens reste instable. C'est une complétion de textes littéraires, pas encore un assistant conversationnel.
+Le checkpoint `checkpoints/gpt_bpe.pth` a été préentraîné pendant **25 000 étapes** sur le corpus de livres. Le dernier résultat partagé était une perte train de **3,939** et validation de **3,372**. L'exemple généré contient des enchaînements plus proches du français, mais le sens reste instable. C'est une complétion de textes littéraires, pas encore un assistant conversationnel.
 
 Les grands modèles gardent souvent un objectif de préentraînement apparenté, mais l'ensemble est beaucoup plus vaste : plus de paramètres, de données, de calcul et de filtrage, puis du post-entraînement sur des exemples de consignes et des préférences. Le rapport public de GPT‑4 le décrit comme un Transformer entraîné à prédire le prochain token, puis aligné par post-entraînement ; il précise aussi que de nombreux détails d'architecture restent non publiés. Claude Code est un agent de programmation qui entoure Claude d'outils et de gestion de contexte : [rapport GPT‑4](https://cdn.openai.com/papers/gpt-4.pdf), [présentation d'Anthropic sur Claude Code](https://www.anthropic.com/research/claude-code-best-practices).
 
@@ -165,6 +211,6 @@ Les grands modèles gardent souvent un objectif de préentraînement apparenté,
 
 Lire cette section avant de modifier le code. L'utilisateur apprend en faisant et en observant : expliquer l'idée, effectuer une seule étape, lui faire lancer l'expérience et discuter du résultat avant de poursuivre. Éviter les gros changements inexpliqués.
 
-Point de reprise conseillé : l'objectif est de préentraîner un modèle propre depuis zéro, sans charger de poids préentraînés externes. Le GPT BPE a atteint 20 000 étapes sur un seul corpus littéraire ; le checkpoint local est ignoré par Git. Prochaine étape possible : mesurer sur d'autres textes français jamais vus, puis ajouter d'autres corpus avec une proportion contrôlée et comparer l'effet sur validation et génération. L'ajustement sur dialogues viendra séparément après le préentraînement, si l'on veut qu'il suive des questions. L'utilisateur veut comprendre et constater chaque étape ; expliquer le résultat avant de proposer la suivante.
+Point de reprise conseillé : l'objectif final est que l'utilisateur construise lui-même un modèle de plusieurs milliards de paramètres depuis zéro, en comprenant chaque composant. Le GPT BPE a atteint 25 000 étapes sur un corpus littéraire ; le checkpoint local est ignoré par Git. Un mélange de trois sources, limité à 10 millions de caractères par source (9 682 888 tokens avec le tokenizer courant), est disponible localement mais ignoré par Git. Le code comprend SDPA pour l'attention, stockage `int32` des tokens, réglage des dimensions du modèle et estimation de taille/mémoire sans allocation. La prochaine étape est de mesurer une petite expérience et lire ses chiffres ; ensuite augmenter paramètres et données ensemble, en comparant une optimisation à la fois. Continuer à expliquer chaque changement ; ne pas lancer un long entraînement à la place de l'utilisateur.
 
 Ne pas versionner `data/corpus.txt`, `checkpoints/*.pth`, `conversations/*.json`, `.venv/` ou `archive/`. Ils sont locaux et déjà exclus par `.gitignore`.

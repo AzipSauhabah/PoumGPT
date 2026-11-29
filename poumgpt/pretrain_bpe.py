@@ -23,6 +23,22 @@ CONFIGURATION_DEFAUT = {
 }
 
 
+def estimer_memoire_entrainement(parametres: int) -> float:
+    """Estimation grossière des poids, gradients et états AdamW en FP32."""
+    return parametres * 16 / (1024**3)
+
+
+def estimer_parametres(configuration: dict[str, int | float]) -> int:
+    """Compte les paramètres GPTBPE sans créer les gros tenseurs du modèle."""
+    largeur = configuration["largeur"]
+    return (
+        configuration["vocabulaire"] * largeur
+        + configuration["contexte"] * largeur
+        + configuration["blocs"] * (12 * largeur**2 + 13 * largeur)
+        + 2 * largeur
+    )
+
+
 def creer_tokenizer(fichier_corpus: Path, fichier_tokenizer: Path, taille_vocabulaire: int):
     fichier_tokenizer.parent.mkdir(parents=True, exist_ok=True)
     tokenizer = Tokenizer(models.BPE(unk_token="[UNK]", byte_fallback=True))
@@ -43,10 +59,26 @@ def creer_tokenizer(fichier_corpus: Path, fichier_tokenizer: Path, taille_vocabu
 
 
 def creer_lot(donnees: torch.Tensor, taille_lot: int, contexte: int, appareil: str):
-    debuts = torch.randint(0, len(donnees) - contexte - 1, (taille_lot,))
-    positions = debuts[:, None] + torch.arange(contexte + 1)
-    fenetres = donnees[positions]
-    return fenetres[:, :-1].to(appareil), fenetres[:, 1:].to(appareil)
+    appareil_donnees = donnees.device
+    debuts = torch.randint(
+        0,
+        len(donnees) - contexte - 1,
+        (taille_lot,),
+        device=appareil_donnees,
+    )
+    positions = debuts[:, None] + torch.arange(
+        contexte + 1,
+        device=appareil_donnees,
+    )
+    fenetres = torch.index_select(donnees, 0, positions.reshape(-1)).view(
+        taille_lot,
+        contexte + 1,
+    )
+    # Le corpus est stocké en int32 ; nn.Embedding reçoit des indices int64.
+    return (
+        fenetres[:, :-1].to(device=appareil, dtype=torch.long),
+        fenetres[:, 1:].to(device=appareil, dtype=torch.long),
+    )
 
 
 @torch.no_grad()
@@ -105,12 +137,52 @@ def main():
     analyseur.add_argument("--etapes", type=int, default=5000)
     analyseur.add_argument("--taille-lot", type=int, default=16)
     analyseur.add_argument("--taux-apprentissage", type=float, default=0.0003)
+    analyseur.add_argument("--largeur", type=int, default=CONFIGURATION_DEFAUT["largeur"])
+    analyseur.add_argument("--blocs", type=int, default=CONFIGURATION_DEFAUT["blocs"])
+    analyseur.add_argument("--tetes", type=int, default=CONFIGURATION_DEFAUT["tetes"])
+    analyseur.add_argument("--contexte", type=int, default=CONFIGURATION_DEFAUT["contexte"])
+    analyseur.add_argument(
+        "--estimation-seule",
+        action="store_true",
+        help="estime paramètres et mémoire sans charger le corpus ni créer le modèle",
+    )
     analyseur.add_argument(
         "--recommencer",
         action="store_true",
         help="réentraîne le tokenizer et initialise tous les poids au hasard",
     )
     arguments = analyseur.parse_args()
+
+    if arguments.estimation_seule:
+        if arguments.tokenizer.exists() and not arguments.recommencer:
+            taille_vocabulaire = Tokenizer.from_file(str(arguments.tokenizer)).get_vocab_size()
+        else:
+            taille_vocabulaire = arguments.taille_vocabulaire
+        configuration_estimee = {
+            **CONFIGURATION_DEFAUT,
+            "largeur": arguments.largeur,
+            "blocs": arguments.blocs,
+            "tetes": arguments.tetes,
+            "contexte": arguments.contexte,
+            "vocabulaire": taille_vocabulaire,
+        }
+        if configuration_estimee["tetes"] <= 0:
+            raise ValueError("--tetes doit être supérieur à zéro.")
+        if configuration_estimee["largeur"] <= 0 or configuration_estimee["blocs"] <= 0:
+            raise ValueError("--largeur et --blocs doivent être supérieurs à zéro.")
+        if configuration_estimee["contexte"] <= 0:
+            raise ValueError("--contexte doit être supérieur à zéro.")
+        if configuration_estimee["largeur"] % configuration_estimee["tetes"]:
+            raise ValueError("--largeur doit être divisible par --tetes.")
+        parametres_estimes = estimer_parametres(configuration_estimee)
+        print("Configuration :", configuration_estimee)
+        print("Paramètres entraînables estimés :", f"{parametres_estimes:,}")
+        print(
+            "Mémoire minimale approximative en FP32 (poids + gradients + AdamW) : "
+            f"{estimer_memoire_entrainement(parametres_estimes):.1f} Gio"
+        )
+        print("Les activations et les tampons GPU s'ajoutent à cette estimation.")
+        return
 
     if not arguments.corpus.is_file():
         raise FileNotFoundError(
@@ -131,23 +203,60 @@ def main():
     print("Encodage du corpus en tokens BPE...")
     texte = arguments.corpus.read_text(encoding="utf-8")
     identifiants = tokenizer.encode(texte).ids
-    if len(identifiants) < CONFIGURATION_DEFAUT["contexte"] * 2:
+    nombre_tokens = len(identifiants)
+    if len(identifiants) < arguments.contexte * 2:
         raise ValueError("Le corpus doit contenir au moins deux fenêtres de contexte.")
 
-    limite_train = int(len(identifiants) * 0.98)
-    donnees_train = torch.tensor(identifiants[:limite_train], dtype=torch.long)
-    donnees_validation = torch.tensor(identifiants[limite_train:], dtype=torch.long)
-    print(f"Tokens BPE : {len(identifiants):,}")
-    print(f"Entraînement : {len(donnees_train):,} tokens ; validation : {len(donnees_validation):,} tokens")
-
     appareil = choisir_appareil()
+    limite_train = int(nombre_tokens * 0.98)
+    # Le vocabulaire (8 000 éléments) tient largement dans int32 : moitié
+    # moins de mémoire que le stockage int64, puis conversion des seuls lots.
+    donnees = torch.tensor(identifiants, dtype=torch.int32)
+    del identifiants, texte
+
+    # Sur Apple Silicon, les identifiants restent en mémoire unifiée côté MPS.
+    # Sur CUDA, on garde le corpus en RAM CPU et ne transfère que chaque mini-lot.
+    if appareil == "mps":
+        donnees = donnees.to(appareil)
+    donnees_train = donnees[:limite_train]
+    donnees_validation = donnees[limite_train:]
+    del donnees
+
+    print(f"Tokens BPE : {nombre_tokens:,}")
+    print(f"Entraînement : {len(donnees_train):,} tokens ; validation : {len(donnees_validation):,} tokens")
+    taille_donnees_mio = (
+        (donnees_train.numel() + donnees_validation.numel())
+        * donnees_train.element_size()
+        / (1024**2)
+    )
+    print(
+        f"Identifiants en mémoire sur {donnees_train.device} : "
+        f"{taille_donnees_mio:.1f} Mio"
+    )
     print("Appareil :", appareil)
     configuration = {
         **CONFIGURATION_DEFAUT,
+        "largeur": arguments.largeur,
+        "blocs": arguments.blocs,
+        "tetes": arguments.tetes,
+        "contexte": arguments.contexte,
         "vocabulaire": tokenizer.get_vocab_size(),
     }
+    if configuration["tetes"] <= 0:
+        raise ValueError("--tetes doit être supérieur à zéro.")
+    if configuration["largeur"] <= 0 or configuration["blocs"] <= 0:
+        raise ValueError("--largeur et --blocs doivent être supérieurs à zéro.")
+    if configuration["contexte"] <= 0:
+        raise ValueError("--contexte doit être supérieur à zéro.")
+    if configuration["largeur"] % configuration["tetes"]:
+        raise ValueError("--largeur doit être divisible par --tetes.")
     modele = GPTBPE(**configuration).to(appareil)
-    print("Paramètres entraînables :", f"{nombre_parametres(modele):,}")
+    total_parametres = nombre_parametres(modele)
+    print("Paramètres entraînables :", f"{total_parametres:,}")
+    print(
+        "Mémoire minimale approximative pour poids, gradients et états AdamW : "
+        f"{estimer_memoire_entrainement(total_parametres):.1f} Gio"
+    )
 
     optimiseur = torch.optim.AdamW(
         modele.parameters(),
