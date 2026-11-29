@@ -129,6 +129,8 @@ class TerminalUI:
         self.messages = []
         self.device = "?"
         self.context_size = 0
+        self.context_unit = "caractères-tokens"
+        self.model_label = "modèle local"
         self.conversation_file = "conversation.json"
         self.status = "Prêt"
         self.frame = IDLE
@@ -136,6 +138,7 @@ class TerminalUI:
             "messages": 0,
             "conversation": 0,
             "transmis": 0,
+            "generes": 0,
             "coupes": 0,
             "inconnus": 0,
         }
@@ -194,12 +197,16 @@ class TerminalUI:
         table.add_column(style="muted")
         table.add_column(justify="right")
         table.add_row("Appareil", self.device)
-        table.add_row("Contexte", f"{self.context_size} caractères-tokens")
+        table.add_row("Contexte", f"{self.context_size} {self.context_unit}")
         table.add_row("Messages", str(self.stats["messages"]))
-        table.add_row("Historique", str(self.stats["conversation"]))
-        table.add_row("Transmis", str(self.stats["transmis"]))
-        table.add_row("Écartés", str(self.stats["coupes"]))
-        table.add_row("Inconnus", str(self.stats["inconnus"]))
+        if self.context_unit == "tokens":
+            table.add_row("Prompt envoyé", str(self.stats["transmis"]))
+            table.add_row("Tokens générés", str(self.stats["generes"]))
+        else:
+            table.add_row("Historique", str(self.stats["conversation"]))
+            table.add_row("Transmis", str(self.stats["transmis"]))
+            table.add_row("Écartés", str(self.stats["coupes"]))
+            table.add_row("Inconnus", str(self.stats["inconnus"]))
         return Panel(
             table,
             title="[accent]Stats[/accent]",
@@ -212,7 +219,7 @@ class TerminalUI:
         root.split_column(
             Layout(
                 Panel(
-                    Text("◆  POUMGPT  ·  modèle local", style="bold #FF8A52"),
+                    Text(f"◆  POUMGPT  ·  {self.model_label}", style="bold #FF8A52"),
                     border_style="accent",
                     padding=(0, 1),
                 ),
@@ -244,13 +251,23 @@ class TerminalUI:
         if self.live is not None:
             self.live.update(self.render(), refresh=True)
 
-    def start(self, messages, device, context_size, conversation_file):
+    def start(
+        self,
+        messages,
+        device,
+        context_size,
+        conversation_file,
+        context_unit="caractères-tokens",
+        model_label="modèle local",
+    ):
         self.messages = list(messages)
         self.stats["messages"] = sum(
             1 for m in messages if m.get("role") in ("user", "assistant")
         )
         self.device = device
         self.context_size = context_size
+        self.context_unit = context_unit
+        self.model_label = model_label
         self.conversation_file = conversation_file
         self._start_live()
 
@@ -275,10 +292,18 @@ class TerminalUI:
         )
         self._refresh()
 
-    def set_stats(self, conversation, transmitted=0, clipped=0, unknown=0):
+    def set_stats(
+        self,
+        conversation=0,
+        transmitted=0,
+        clipped=0,
+        unknown=0,
+        generated=0,
+    ):
         self.stats.update({
             "conversation": conversation,
             "transmis": transmitted,
+            "generes": generated,
             "coupes": clipped,
             "inconnus": unknown,
         })

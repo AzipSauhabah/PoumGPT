@@ -123,4 +123,22 @@ Lire cette section avant de modifier le code. L'utilisateur apprend en faisant e
 
 Point de reprise conseillé : le checkpoint local a une fenêtre de 256 caractères, 75 011 paramètres, et a été ajusté sur des dialogues français. Un essai de salutation reste incohérent. Expliquer pourquoi le contexte ne remplace ni la capacité du modèle ni un entraînement adapté ; prochaine étape : comparer les pertes sur validation, puis augmenter progressivement la capacité et étudier un tokenizer sous-mots, en gardant le checkpoint actuel comme référence. L'utilisateur veut comprendre et observer chaque étape ; ne pas faire de gros changements silencieux.
 
+## Chat avec un modèle préentraîné
+
+Pour obtenir des réponses cohérentes, le projet comprend un deuxième chat qui utilise un modèle préentraîné local avec Ollama. Le modèle installé sur le Mac est `mistral-nemo:latest` (Mistral NeMo, 12B, environ 7,1 Go). Ollama reçoit les rôles `system`, `user` et `assistant` séparément via son API locale ; le modèle de zéro reste disponible avec `python -m poumgpt.chat`.
+
+Lancer le chat préentraîné :
+
+```bash
+python -m poumgpt.chat_preentraine
+```
+
+Si Ollama n'est pas ouvert, démarrer son application ou lancer `ollama serve` dans un autre onglet. Pour installer le modèle sur un nouvel ordinateur :
+
+```bash
+ollama pull mistral-nemo:latest
+```
+
+Le contexte du chat est réglé à 8 192 tokens pour limiter la mémoire utilisée. Les statistiques de tokens proviennent de la réponse d'Ollama. La conversation préentraînée est enregistrée séparément dans `conversations/conversation_preentrainee.json`.
+
 Ne pas versionner `data/corpus.txt`, `checkpoints/*.pth`, `conversations/*.json`, `.venv/` ou `archive/`. Ils sont locaux et déjà exclus par `.gitignore`.
