@@ -1,3 +1,4 @@
+import argparse
 import os
 from pathlib import Path
 
@@ -18,8 +19,19 @@ RACINE_PROJET = Path(__file__).resolve().parent.parent
 FICHIER_CORPUS = RACINE_PROJET / "data" / "corpus.txt"
 FICHIER_MODELE = RACINE_PROJET / "checkpoints" / "mini_transformer.pth"
 
+analyseur = argparse.ArgumentParser(description="Entraîne PoumGPT sur un corpus local.")
+analyseur.add_argument(
+    "--corpus",
+    type=Path,
+    default=FICHIER_CORPUS,
+    help="fichier texte à utiliser (par défaut : data/corpus.txt)",
+)
+arguments = analyseur.parse_args()
+FICHIER_CORPUS = arguments.corpus
+
 appareil = "mps" if torch.backends.mps.is_available() else "cpu"
 print("Appareil :", appareil)
+print("Corpus :", FICHIER_CORPUS)
 
 with open(FICHIER_CORPUS, "r", encoding="utf-8") as fichier:
     texte = fichier.read().lower()
