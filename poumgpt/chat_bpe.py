@@ -38,7 +38,7 @@ def construire_prompt(messages):
     return "\n".join(lignes)
 
 
-def repondre(modele, tokenizer, prompt, appareil, contexte, bos, eos, maximum, temperature, top_k):
+def repondre(modele, tokenizer, prompt, appareil, contexte, bos, eos, maximum, temperature, top_k, ui):
     tous_ids = tokenizer.encode(prompt).ids
     place_reponse = max(min(maximum, contexte - 2), contexte // 2)
     place_prompt = max(1, contexte - place_reponse - 1)
@@ -157,7 +157,7 @@ def main():
             prompt = construire_prompt(messages)
             reponse, derniere_stats = repondre(
                 modele, tokenizer, prompt, appareil, contexte, bos, eos,
-                args.maximum, args.temperature, args.top_k,
+                args.maximum, args.temperature, args.top_k, ui,
             )
             messages.append({"role": "assistant", "content": reponse})
             sauvegarder_messages(args.conversation, messages)
