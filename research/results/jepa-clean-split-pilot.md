@@ -89,3 +89,48 @@ This result argues against changing architecture or increasing the JEPA weight b
 ## Next step
 
 Have a human compare anonymized outputs for the same fixed test prompts. If both methods remain equally poor, the next improvement should target dialogue learning and evaluation rather than increasing the JEPA weight. A longer training run can then be tested while keeping this test set untouched.
+
+
+## Correction: conversation boundaries and complete answers
+
+A provenance-preserving re-extraction of the same 10-million-character sample exposed a data-reader bug. The plain-text file has no unambiguous record separator: `
+
+` separates conversations, but it also appears inside assistant answers. The old `lire_paires()` split on every blank line.
+
+The metadata sidecar now records each serialized conversation's character length and SHA-256, plus its Hugging Face `source`, `author`, and `style`. Using those lengths to recover the exact records shows that 2,089 of 7,946 conversations (26.3%) contain an internal blank-line paragraph break. Together, their text after the first such break totals 3,970,674 characters. The old reader produced 7,904 pairs; the boundary-aware reader produces 8,013 response pairs because some records contain multiple assistant turns. The corrected stable split contains 6,431 train, 782 validation, and 800 test pairs (6,370 / 778 / 798 conversations).
+
+This means the earlier 500-, 2,000-, and 5,000-step dialogue results trained on incomplete or mis-segmented targets. Keep them as historical observations, but do not compare their losses directly with a run on complete conversation records. The old generated answer examples also did not represent full multi-paragraph answers.
+
+### Short paired rerun after the boundary fix
+
+Both runs used the same base checkpoint, tokenizer, corpus bytes, seed 42, conversation split, batch size, and 500 updates. Only the auxiliary objective changed.
+
+| Objective | Validation response loss, before → after | Test response loss | JEPA validation loss | Duration |
+|---|---:|---:|---:|---:|
+| Next-token only | 4.4219 → 3.7483 | 3.7567 | — | 21 s |
+| Next-token + JEPA (λ = 0.1) | 4.4219 → 3.7493 | 3.7586 | 0.9770 → 0.4203 | 35 s |
+
+At 500 updates, JEPA again improves its own latent objective but gives no response-loss gain; the test difference is +0.0019 against JEPA. This is a short diagnostic run, not a broad conclusion. Both generated outputs still repeat phrases. The BPE chat now loads the fine-tuned GPT checkpoint explicitly; the older `poumgpt.chat` still belongs to the character-level model.
+
+The BPE chat can be launched with the local classical checkpoint:
+
+```bash
+python -m poumgpt.chat_bpe --checkpoint checkpoints/dialogue_full_s42_classique_500.pth
+```
+
+### Reproduction
+
+Create a provenance sidecar without replacing the earlier corpus:
+
+```bash
+python -m poumgpt.extraire_dialogues --max-caracteres 10000000 --sortie data/dialogues_10m_auditable.txt
+```
+
+This creates `data/dialogues_10m_auditable.txt.metadata.jsonl`. When that sidecar exists, the fine-tuning reader verifies each record's length and hash before parsing it, so blank lines inside answers no longer mark a conversation boundary. The corrected 500-step runs used:
+
+```bash
+python -m poumgpt.finetune_jepa --objectif classique --corpus data/dialogues_10m_auditable.txt --tokenizer data/tokenizer_mix.json --base checkpoints/gpt_30m_wikipedia.pth --checkpoint checkpoints/dialogue_full_s42_classique_500.pth --graine 42 --etapes 500 --frequence-sauvegarde 500
+python -m poumgpt.finetune_jepa --objectif jepa --corpus data/dialogues_10m_auditable.txt --tokenizer data/tokenizer_mix.json --base checkpoints/gpt_30m_wikipedia.pth --checkpoint checkpoints/dialogue_full_s42_jepa_500.pth --graine 42 --etapes 500 --frequence-sauvegarde 500 --lambda-jepa 0.1
+```
+
+The next research step is to curate a source-aware subset and create a small, fixed set of prompts with human-reviewed reference answers. The metadata audit found that labels alone are not quality labels: for example, one `chatbot/chatbot` logic-inference answer is malformed, while sampled examples from several other sources are readable. Therefore, do not filter on `author=human` alone; judge representative examples by source and task before training again.
