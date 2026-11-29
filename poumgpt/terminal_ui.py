@@ -129,6 +129,7 @@ class TerminalUI:
         self.messages = []
         self.device = "?"
         self.context_size = 0
+        self.context_unit = "caractères-tokens"
         self.conversation_file = "conversation.json"
         self.status = "Prêt"
         self.frame = IDLE
@@ -194,7 +195,7 @@ class TerminalUI:
         table.add_column(style="muted")
         table.add_column(justify="right")
         table.add_row("Appareil", self.device)
-        table.add_row("Contexte", f"{self.context_size} caractères-tokens")
+        table.add_row("Contexte", f"{self.context_size} {self.context_unit}")
         table.add_row("Messages", str(self.stats["messages"]))
         table.add_row("Historique", str(self.stats["conversation"]))
         table.add_row("Transmis", str(self.stats["transmis"]))
@@ -244,13 +245,14 @@ class TerminalUI:
         if self.live is not None:
             self.live.update(self.render(), refresh=True)
 
-    def start(self, messages, device, context_size, conversation_file):
+    def start(self, messages, device, context_size, conversation_file, context_unit="caractères-tokens"):
         self.messages = list(messages)
         self.stats["messages"] = sum(
             1 for m in messages if m.get("role") in ("user", "assistant")
         )
         self.device = device
         self.context_size = context_size
+        self.context_unit = context_unit
         self.conversation_file = conversation_file
         self._start_live()
 

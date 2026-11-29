@@ -242,9 +242,13 @@ def sauvegarder(chemin, modele, optimiseur, professeur, predicteur,
 
 
 def generer(modele, tokenizer, prompt, appareil, contexte, eos, maximum=80):
-    ids = tokenizer.encode(prompt).ids
     bos = tokenizer.token_to_id("[BOS]")
-    ids = [bos] + ids
+    maximum = min(maximum, max(1, contexte - 2))
+    # Garder une fenêtre initiale proche de celle vue en fine-tuning : les
+    # réponses d'entraînement sont plafonnées à la moitié du contexte.
+    place_reponse = max(maximum, contexte // 2)
+    place_prompt = max(1, contexte - place_reponse - 1)
+    ids = [bos] + tokenizer.encode(prompt).ids[-place_prompt:]
     modele.eval()
     with torch.no_grad():
         for _ in range(maximum):
