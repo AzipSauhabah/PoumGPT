@@ -71,19 +71,26 @@ def documents(source: str):
         raise ValueError(f"Source inconnue : {source}")
 
 
-def extraire(sources: list[str], quota: int, sortie: Path) -> None:
+def extraire(
+    sources: list[str], quota: int, sortie: Path, debut_caracteres: int = 0
+) -> None:
     if quota <= 0:
         raise ValueError("--quota-par-source doit être supérieur à zéro.")
+    if debut_caracteres < 0:
+        raise ValueError("--debut-caracteres-par-source ne peut pas être négatif.")
     if len(set(sources)) != len(sources):
         raise ValueError("Chaque source ne peut apparaître qu'une fois.")
 
     sortie.parent.mkdir(parents=True, exist_ok=True)
     flux = {source: iter(documents(source)) for source in sources}
     totaux = {source: 0 for source in sources}
+    sautes = {source: 0 for source in sources}
     dernier_affichage = {source: 0 for source in sources}
     epuises = set()
 
     print("Sources :", ", ".join(sources))
+    if debut_caracteres:
+        print(f"Départ après {debut_caracteres:,} caractères ignorés par source")
     print(f"Quota : {quota:,} caractères par source")
     print("Les jeux sont lus en streaming ; le corpus complet n'est pas téléchargé.")
 
@@ -104,6 +111,12 @@ def extraire(sources: list[str], quota: int, sortie: Path) -> None:
                 texte = str(texte).strip()
                 if len(texte) < 100:
                     continue
+                if sautes[source] < debut_caracteres:
+                    a_sauter = min(len(texte), debut_caracteres - sautes[source])
+                    sautes[source] += a_sauter
+                    texte = texte[a_sauter:]
+                    if not texte:
+                        continue
                 restant = quota - totaux[source]
                 extrait = texte[:restant]
                 fichier.write("\n\n" + extrait + "\n\n")
@@ -127,6 +140,7 @@ def extraire(sources: list[str], quota: int, sortie: Path) -> None:
         "sources_huggingface": sources,
         "licences_indiquees": {source: LICENCES_SOURCES[source] for source in sources},
         "caracteres_par_source": totaux,
+        "caracteres_ignores_au_debut_par_source": sautes,
         "filtre_licences_science": list(LICENCES_SCIENCE_AUTORISEES),
         "methode": "streaming entrelacé, quota de caractères égal par source",
     }
@@ -150,6 +164,7 @@ def main() -> None:
         default=("fineweb2", "livres", "science"),
     )
     analyseur.add_argument("--quota-par-source", type=int, default=5_000_000)
+    analyseur.add_argument("--debut-caracteres-par-source", type=int, default=0)
     analyseur.add_argument("--sortie", type=Path, default=None)
     arguments = analyseur.parse_args()
     sortie = arguments.sortie
@@ -161,7 +176,12 @@ def main() -> None:
             else str(caracteres_cibles)
         )
         sortie = RACINE_PROJET / "data" / f"corpus_mix_{nom_taille}.txt"
-    extraire(arguments.sources, arguments.quota_par_source, sortie)
+    extraire(
+        arguments.sources,
+        arguments.quota_par_source,
+        sortie,
+        arguments.debut_caracteres_par_source,
+    )
 
 
 if __name__ == "__main__":

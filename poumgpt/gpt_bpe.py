@@ -94,7 +94,7 @@ class GPTBPE(nn.Module):
             if isinstance(module, nn.Linear) and module.bias is not None:
                 nn.init.zeros_(module.bias)
 
-    def forward(self, identifiants, cibles=None):
+    def forward(self, identifiants, cibles=None, retourner_etats=False):
         lot, longueur = identifiants.shape
         if longueur > self.contexte:
             raise ValueError(
@@ -113,6 +113,8 @@ class GPTBPE(nn.Module):
                 logits.reshape(-1, self.vocabulaire),
                 cibles.reshape(-1),
             )
+        if retourner_etats:
+            return logits, perte, x
         return logits, perte
 
 

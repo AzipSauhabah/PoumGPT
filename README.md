@@ -19,6 +19,8 @@ PoumGPT/
 │   ├── train.py       boucle d'entraînement et sauvegarde
 │   ├── extraire.py    extraction d'un livre du jeu de données
 │   ├── extraire_mix.py mélange borné de sources Hugging Face en streaming
+│   ├── evaluer_bpe.py  évaluation comparable de checkpoints sur le même texte
+│   ├── finetune_jepa.py comparaison du fine-tuning dialogue classique et latent
 │   ├── pretrain_bpe.py préentraînement GPT BPE, réglage de taille et estimation mémoire
 │   ├── gpt_bpe.py     architecture GPT causale écrite avec les briques PyTorch
 │   ├── modele.py      bloc Transformer et mini-Transformer
@@ -184,6 +186,17 @@ Pour comparer l'effet de cette source, le même tokenizer BPE de base peut être
 python -m poumgpt.pretrain_bpe --corpus data/corpus_mix_40m.txt --tokenizer data/tokenizer_mix.json --checkpoint checkpoints/gpt_30m_wikipedia.pth --largeur 512 --blocs 8 --tetes 8 --contexte 256 --etapes 5000
 ```
 
+Pour une comparaison plus directe, extraire un million de caractères Wikipédia **après** les dix millions utilisés dans l'entraînement, puis évaluer les deux checkpoints sur ce même échantillon tenu à l'écart :
+
+```bash
+python -m poumgpt.extraire_mix --sources wikipedia --debut-caracteres-par-source 10000000 --quota-par-source 1000000 --sortie data/wikipedia_validation_1m.txt
+python -m poumgpt.evaluer_bpe --corpus data/wikipedia_validation_1m.txt --checkpoints checkpoints/gpt_30m_mix.pth checkpoints/gpt_30m_wikipedia.pth
+```
+
+`evaluer_bpe` tokenise une seule fois avec le tokenizer partagé et calcule l'entropie croisée moyenne sur les mêmes suites de tokens pour chaque checkpoint. Une perte plus basse sur ce texte inédit indique une meilleure prédiction de ce type d'articles ; elle ne mesure pas toutes les capacités du modèle.
+
+Résultat de cette comparaison, après 5 000 étapes depuis des poids aléatoires dans les deux cas : sur **295 730 tokens Wikipédia tenus à l'écart**, `gpt_30m_mix.pth` (livres, web et science) obtient une perte de **4,5230**, tandis que `gpt_30m_wikipedia.pth` (avec Wikipédia dans l'entraînement) obtient **4,1261**. L'ajout de Wikipédia améliore donc la prédiction sur cet échantillon encyclopédique précis. Cette mesure ne prouve pas une amélioration équivalente sur les livres, le web ou le dialogue ; il faudra évaluer ces domaines séparément.
+
 Pour entraîner un **nouveau petit checkpoint depuis zéro** sur ce mélange, sans toucher au checkpoint actuel :
 
 ```bash
@@ -213,6 +226,31 @@ Cette commande est une estimation, **pas une recommandation de lancer l'entraîn
 
 Sources de recherche et documentation primaire : [DeepSeek-V4.1-Flash (2026)](https://arxiv.org/abs/2609.19969), [DeepSeek-V3 Technical Report](https://arxiv.org/abs/2412.19437), [Practical Efficiency of Muon for Pretraining](https://arxiv.org/abs/2505.02222), [Training Compute-Optimal Large Language Models](https://arxiv.org/abs/2203.15556), [FlashAttention-3](https://arxiv.org/abs/2407.08608), [API SDPA de PyTorch](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html).
 
+## Expérience de dialogue inspirée de LLM-JEPA
+
+L'article [LLM-JEPA: Large Language Models Meet Joint Embedding Predictive Architectures](https://arxiv.org/abs/2509.14252v2) (Hai Huang, Yann LeCun et Randall Balestriero, version 2) combine la perte de prédiction du prochain token avec une perte qui rapproche une représentation prédite de la représentation d'une autre vue du même contenu. Il utilise notamment des paires texte/code et question/réponse. Le modèle conserve donc son objectif génératif; dans leur étude, supprimer cet objectif mène à des sorties vides. Leurs expériences comprennent plusieurs modèles, plusieurs tâches et cinq graines aléatoires.
+
+Notre script `poumgpt.finetune_jepa` propose une adaptation expérimentale pour PoumGPT, pas une reproduction exacte de leur code : à partir du checkpoint de langage que nous avons entraîné nous-mêmes depuis une initialisation aléatoire, il apprend sur des dialogues français. La perte classique apprend à générer les tokens de la réponse à partir de la question. La variante JEPA ajoute une deuxième tâche : résumer la question en vecteur, puis prédire le vecteur de la réponse avec un petit prédicteur; une copie lente du GPT sert de cible mobile. La génération reste entraînée par entropie croisée. Cette variante (cible EMA et prédicteur MLP) est notre hypothèse à mesurer, pas une innovation déjà démontrée ni une affirmation de priorité scientifique. Le prompt d'un tour contient l'historique précédent de sa conversation.
+
+Les deux runs doivent partir du même checkpoint, du même tokenizer, des mêmes dialogues, de la même graine et des mêmes réglages. Ils écrivent dans des checkpoints distincts et ne modifient pas le modèle de base :
+
+```bash
+python -m poumgpt.finetune_jepa --objectif classique --checkpoint checkpoints/dialogue_classique_s42.pth --graine 42 --etapes 500
+python -m poumgpt.finetune_jepa --objectif jepa --checkpoint checkpoints/dialogue_jepa_s42.pth --graine 42 --etapes 500
+```
+
+Le programme répartit des conversations entières, avec une graine fixe, entre entraînement et validation afin qu'aucun tour de la même conversation ne se retrouve des deux côtés. Il imprime la perte de génération sur des réponses gardées en validation, la perte JEPA, le temps, puis une réponse générée à un contexte tenu à l'écart. Pour une comparaison sérieuse, répéter ensuite chaque condition avec les mêmes cinq graines (82, 23, 37, 84, 4), comparer les résultats appariés et ajouter une évaluation à l'aveugle par des personnes. Une baisse de perte ou un seul exemple réussi ne suffit pas à conclure que le chatbot répond mieux. Le prochain test à discuter est la stabilité et le coût mémoire/temps de cette variante, puis la qualité réelle des réponses.
+
+Les premiers runs de débogage avaient réparti les paires de tours plutôt que les conversations. Ils donnaient une perte validation des réponses de 3,5290 (classique), 3,5292 (JEPA, lambda 0,1) et 3,5344 (JEPA, lambda 1), en 26, 39 et 38 secondes respectivement. Comme des tours d'une même conversation pouvaient alors se retrouver dans les deux partitions, ces chiffres sont conservés comme résultats préliminaires de mise au point et exclus de toute conclusion scientifique. Il faut refaire la comparaison avec la séparation corrigée.
+
+Le corpus de dialogue local vient de [French Instruct](https://huggingface.co/datasets/angeluriot/french_instruct), qui signale que la collection mélange des sources et contient aussi des réponses générées par des chatbots. Avant toute publication, conserver le détail des données utilisées, vérifier les licences des sources sous-jacentes et rapporter cette limite; le champ MIT affiché sur la fiche ne règle pas à lui seul les droits de chaque texte agrégé.
+
+### Piste de recherche, sans revendiquer une nouveauté d'avance
+
+Question expérimentale : **sur un petit GPT français initialisé au hasard puis préentraîné sur du texte, l'alignement latent question→réponse avec cible EMA améliore-t-il les réponses de dialogue par rapport au fine-tuning classique, à données et budget comparables ?** D'abord reproduire les deux conditions; ensuite, si l'effet est stable, isoler un facteur à la fois (cible EMA contre cible directe, poids de la perte JEPA, ou proportion de lots JEPA) et chercher les travaux les plus proches avant de parler d'innovation. L'article LLM-JEPA a déjà étudié LLM-JEPA sur plusieurs tâches, y compris des benchmarks QA; notre contribution éventuelle devrait donc être une différence méthodologique précise, des résultats reproductibles et une limite clairement annoncée.
+
+arXiv demande des contributions scientifiques adaptées à une évaluation et applique une modération; une première soumission ou une nouvelle catégorie peut demander un parrainage. C'est un dépôt public de prépublication, pas une validation par les pairs. Un billet Medium peut raconter l'apprentissage et les résultats honnêtement, mais ne remplace pas une expérience reproductible. Voir les [règles de soumission arXiv](https://info.arxiv.org/help/submit/index.html) et la [procédure de parrainage](https://info.arxiv.org/help/endorsement.html).
+
 ### État du run depuis zéro
 
 Le checkpoint `checkpoints/gpt_bpe.pth` a été préentraîné pendant **25 000 étapes** sur le corpus de livres. Le dernier résultat partagé était une perte train de **3,939** et validation de **3,372**. L'exemple généré contient des enchaînements plus proches du français, mais le sens reste instable. C'est une complétion de textes littéraires, pas encore un assistant conversationnel.
@@ -223,6 +261,6 @@ Les grands modèles gardent souvent un objectif de préentraînement apparenté,
 
 Lire cette section avant de modifier le code. L'utilisateur apprend en faisant et en observant : expliquer l'idée, effectuer une seule étape, lui faire lancer l'expérience et discuter du résultat avant de poursuivre. Éviter les gros changements inexpliqués.
 
-Point de reprise conseillé : l'objectif final est que l'utilisateur construise lui-même un modèle de plusieurs milliards de paramètres depuis zéro, en comprenant chaque composant. Le GPT BPE a atteint 25 000 étapes sur un corpus littéraire ; le checkpoint local est ignoré par Git. Un mélange de trois sources, limité à 10 millions de caractères par source (9 682 888 tokens avec le tokenizer courant), est disponible localement mais ignoré par Git. Le code comprend SDPA pour l'attention, stockage `int32` des tokens, réglage des dimensions du modèle et estimation de taille/mémoire sans allocation. La prochaine étape est de mesurer une petite expérience et lire ses chiffres ; ensuite augmenter paramètres et données ensemble, en comparant une optimisation à la fois. Continuer à expliquer chaque changement ; ne pas lancer un long entraînement à la place de l'utilisateur.
+Point de reprise conseillé : l'objectif final est que l'utilisateur construise lui-même un modèle de plusieurs milliards de paramètres depuis zéro, en comprenant chaque composant. Le GPT BPE a été initialisé au hasard puis préentraîné sur des corpus de livres, web, science et Wikipédia; le meilleur checkpoint de travail est `checkpoints/gpt_30m_wikipedia.pth`, ignoré par Git. Le projet explore maintenant une amélioration du chatbot avec une perte latente inspirée de LLM-JEPA. Le prototype `poumgpt.finetune_jepa` compare la perte de génération seule à cette perte plus JEPA, sur `data/dialogues_2m.txt` et `data/tokenizer_mix.json`, à partir du checkpoint maison. Les tout premiers runs à 500 étapes (classique 3,5290; JEPA lambda 0,1 : 3,5292; lambda 1 : 3,5344) utilisaient un split par tour et sont seulement des essais de débogage, pas des résultats scientifiques. Le code répartit maintenant les conversations entières entre apprentissage et validation et conserve l'historique des tours dans le prompt. Prochaine étape : refaire le baseline classique et JEPA avec mêmes graine, checkpoint, corpus et budget; comparer pertes de réponse, temps et sorties. Si un effet apparaît, répéter avec plusieurs graines, ajouter une évaluation humaine à l'aveugle et comparer à la méthode exacte de l'article avant toute revendication de nouveauté. Ne pas lancer un long entraînement à la place de l'utilisateur; expliquer chaque étape et attendre ses résultats.
 
 Ne pas versionner `data/corpus.txt`, `checkpoints/*.pth`, `conversations/*.json`, `.venv/` ou `archive/`. Ils sont locaux et déjà exclus par `.gitignore`.
