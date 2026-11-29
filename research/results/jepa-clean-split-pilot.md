@@ -39,3 +39,39 @@ These are small debugging experiments, not scientific evidence: only three seeds
 ## Next test
 
 Keep one conversation-level test split fixed across every seed and method. Then compare the methods from the exact same base checkpoint on that split, and evaluate a fixed prompt set with anonymized outputs before changing the model or the objective. This separates a real answer-quality change from small fluctuations in token loss.
+
+## Follow-up: larger dialogue corpus and fixed test split
+
+The next controlled run used a five-times larger French Instruct extract. The extractor now stops before a conversation that would cross the character limit, so the final record is not cut in half. The resulting `data/dialogues_10m.txt` contains 9,992,186 characters, 7,904 response pairs, and 7,878 unique conversation hashes.
+
+Partitions are now stable across objective and random seed: a conversation-content SHA-256 hash assigns each whole conversation to an 80% train, 10% validation, or 10% test group. The corpus SHA-256 is `eb530d9773ca639f53082804bfb45a194f69c78434a0b728a687c289b23c5763`. The generated split manifest is `data/dialogues_10m.txt.split.json`. All three seeds use the same 6,313 train pairs, 811 validation pairs, and 780 test pairs. The final reported test loss uses the first 128 fixed test pairs and is measured once after training.
+
+| Seed | Classic validation | JEPA validation | Classic test | JEPA test | JEPA minus classic test |
+|---:|---:|---:|---:|---:|---:|
+| 42 | 3.7309 | 3.7307 | 3.6590 | 3.6587 | −0.0003 |
+| 43 | 3.7254 | 3.7264 | 3.6586 | 3.6556 | −0.0030 |
+| 44 | 3.7266 | 3.7252 | 3.6620 | 3.6623 | +0.0003 |
+| **Mean** | **3.7276** | **3.7274** | **3.6599** | **3.6589** | **−0.0010** |
+
+The test-loss difference is still tiny and changes sign across seeds. JEPA reduced its own validation loss to about 0.28, but generated responses remained incoherent. For the common held-out logic question, one run began “Il y a deux x_10, x_10 est un x_10”; another repeated a similarly malformed rule. More dialogue text and a stable split made the comparison cleaner, but did not make this 29M-parameter model a useful chatbot.
+
+The new code also writes the corpus fingerprint and split membership manifest, and refuses to resume a checkpoint trained with another corpus hash or seed. This prevents silently mixing runs that are no longer comparable.
+
+The corpus can be recreated with:
+
+```bash
+python -m poumgpt.extraire_dialogues --max-caracteres 10000000 --sortie data/dialogues_10m.txt
+```
+
+Then run each paired experiment (changing the objective and seed) with:
+
+```bash
+python -m poumgpt.finetune_jepa --objectif classique --corpus data/dialogues_10m.txt --graine 42 --etapes 500 --checkpoint /tmp/poumgpt_classique_s42.pth
+python -m poumgpt.finetune_jepa --objectif jepa --corpus data/dialogues_10m.txt --graine 42 --etapes 500 --checkpoint /tmp/poumgpt_jepa_s42.pth
+```
+
+The split tests run with `python -m unittest discover -s tests -v`.
+
+## Next step
+
+Have a human compare anonymized outputs for the same fixed test prompts. If both methods remain equally poor, the next improvement should target dialogue learning and evaluation rather than increasing the JEPA weight. A longer training run can then be tested while keeping this test set untouched.

@@ -32,6 +32,7 @@ def extraire(max_caracteres: int, sortie: Path) -> None:
 
     print(f"Lecture en flux des dialogues français, objectif : {max_caracteres:,} caractères...")
     sortie.parent.mkdir(parents=True, exist_ok=True)
+    temporaire = sortie.with_name(sortie.name + ".tmp")
     dialogues = load_dataset(
         "angeluriot/french_instruct",
         split="train",
@@ -40,21 +41,22 @@ def extraire(max_caracteres: int, sortie: Path) -> None:
 
     total = 0
     nombre = 0
-    with sortie.open("w", encoding="utf-8") as fichier:
+    with temporaire.open("w", encoding="utf-8") as fichier:
         for enregistrement in dialogues:
             texte = formater_conversation(enregistrement)
             if not texte:
                 continue
 
-            extrait = texte[: max_caracteres - total]
-            fichier.write(extrait)
-            total += len(extrait)
+            # Ne jamais couper une conversation au milieu d'un message.
+            if total + len(texte) > max_caracteres:
+                break
+            fichier.write(texte)
+            total += len(texte)
             nombre += 1
 
-            if nombre % 100 == 0 or total >= max_caracteres:
+            if nombre % 100 == 0:
                 print(f"Exemples : {nombre:,} — caractères : {total:,}")
-            if total >= max_caracteres:
-                break
+    temporaire.replace(sortie)
 
     print(f"Corpus de dialogues créé : {total:,} caractères dans {sortie}")
 

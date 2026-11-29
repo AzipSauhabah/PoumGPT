@@ -2,6 +2,8 @@
 
 import argparse
 import copy
+import hashlib
+import json
 import random
 import time
 from pathlib import Path
@@ -16,16 +18,23 @@ from .gpt_bpe import GPTBPE, nombre_parametres
 
 
 RACINE = Path(__file__).resolve().parent.parent
+METHODE_SPLIT = "sha256-conversation-prefix-mod-100-v1"
 
 
-def lire_paires(chemin: Path) -> list[tuple[str, str, int]]:
+def lire_paires(chemin: Path) -> list[tuple[str, str, str]]:
     """Lit les tours et garde l'identifiant du dialogue pour éviter les fuites."""
     paires = []
     texte = chemin.read_text(encoding="utf-8")
     blocs = texte.split("\n\n")
     roles = ("system:", "user:", "assistant:")
 
-    for identifiant, bloc in enumerate(blocs):
+    for bloc in blocs:
+        bloc_nettoye = bloc.strip()
+        if not bloc_nettoye:
+            continue
+        # Identifiant stable fondé sur le contenu : agrandir le corpus ou
+        # changer la graine d'entraînement ne déplace pas cette conversation.
+        identifiant = hashlib.sha256(bloc_nettoye.encode("utf-8")).hexdigest()
         messages = []
         role = None
         contenu = []
@@ -54,6 +63,31 @@ def lire_paires(chemin: Path) -> list[tuple[str, str, int]]:
     if len(paires) < 20:
         raise ValueError(f"Seulement {len(paires)} paires valides dans {chemin}.")
     return paires
+
+
+def repartir_conversations(exemples):
+    """Découpe les conversations en train/validation/test de façon stable."""
+    identifiants = sorted({exemple[5] for exemple in exemples})
+    groupes = {"entrainement": set(), "validation": set(), "test": set()}
+    for identifiant in identifiants:
+        seau = int(identifiant[:8], 16) % 100
+        nom = "entrainement" if seau < 80 else "validation" if seau < 90 else "test"
+        groupes[nom].add(identifiant)
+    indices = {
+        nom: [i for i, exemple in enumerate(exemples) if exemple[5] in ids]
+        for nom, ids in groupes.items()
+    }
+    if any(not indices[nom] for nom in indices):
+        raise ValueError("Le corpus ne fournit pas assez de conversations pour les trois partitions.")
+    return indices, groupes
+
+
+def empreinte_sha256(chemin: Path) -> str:
+    empreinte = hashlib.sha256()
+    with chemin.open("rb") as fichier:
+        for bloc in iter(lambda: fichier.read(1024 * 1024), b""):
+            empreinte.update(bloc)
+    return empreinte.hexdigest()
 
 
 def encoder_paires(paires, tokenizer, contexte, bos, eos):
@@ -157,7 +191,7 @@ def calculer_pertes(modele, professeur, predicteur, exemples, indices, pad,
 
 
 def sauvegarder(chemin, modele, optimiseur, professeur, predicteur,
-                configuration, objectif, etape):
+                configuration, objectif, etape, metadonnees=None):
     chemin.parent.mkdir(parents=True, exist_ok=True)
     temporaire = chemin.with_suffix(".tmp")
     torch.save({
@@ -168,6 +202,7 @@ def sauvegarder(chemin, modele, optimiseur, professeur, predicteur,
         "configuration": configuration,
         "objectif": objectif,
         "etape": etape,
+        **(metadonnees or {}),
     }, temporaire)
     temporaire.replace(chemin)
 
@@ -240,16 +275,26 @@ def main():
 
     paires = lire_paires(args.corpus)
     exemples = encoder_paires(paires, tokenizer, configuration["contexte"], bos, eos)
-    # Répartir des conversations entières, jamais des tours isolés.
-    conversations = sorted({exemple[5] for exemple in exemples})
-    random.Random(args.graine).shuffle(conversations)
-    nombre_validation = max(1, round(len(conversations) * 0.1))
-    conversations_validation = set(conversations[:nombre_validation])
-    validation = [i for i, ex in enumerate(exemples) if ex[5] in conversations_validation]
-    entrainement = [i for i, ex in enumerate(exemples) if ex[5] not in conversations_validation]
+    # Partition stable 80/10/10, identique pour toutes les graines et méthodes.
+    partitions, groupes = repartir_conversations(exemples)
+    entrainement = partitions["entrainement"]
+    validation = partitions["validation"]
+    test = partitions["test"]
     random.Random(args.graine).shuffle(entrainement)
     if len(validation) < args.taille_lot:
         raise ValueError("Pas assez d'exemples pour le lot de validation demandé.")
+    if len(test) < args.taille_lot:
+        raise ValueError("Pas assez d'exemples pour le lot de test demandé.")
+
+    empreinte_corpus = empreinte_sha256(args.corpus)
+    manifeste = args.corpus.with_suffix(args.corpus.suffix + ".split.json")
+    manifeste.write_text(json.dumps({
+        "methode": METHODE_SPLIT,
+        "corpus_sha256": empreinte_corpus,
+        "tailles_conversations": {nom: len(ids) for nom, ids in groupes.items()},
+        "tailles_paires": {nom: len(ids) for nom, ids in partitions.items()},
+        "conversation_ids": {nom: sorted(ids) for nom, ids in groupes.items()},
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     optimise = list(modele.parameters()) + list(predicteur.parameters())
     optimiseur = torch.optim.AdamW(optimise, lr=args.taux_apprentissage, weight_decay=0.01)
@@ -258,6 +303,12 @@ def main():
         sauvegarde = torch.load(args.checkpoint, map_location=appareil, weights_only=False)
         if sauvegarde["objectif"] != args.objectif:
             raise ValueError("L'objectif du checkpoint n'est pas le même.")
+        if sauvegarde.get("corpus_sha256") != empreinte_corpus:
+            raise ValueError("Le checkpoint ne correspond pas exactement à ce corpus.")
+        if sauvegarde.get("graine") != args.graine:
+            raise ValueError("Pour reprendre, garde la même graine qu'au checkpoint.")
+        if sauvegarde.get("methode_split") != METHODE_SPLIT:
+            raise ValueError("Le checkpoint utilise une autre méthode de découpage.")
         modele.load_state_dict(sauvegarde["model_state_dict"])
         predicteur.load_state_dict(sauvegarde["predictor_state_dict"])
         optimiseur.load_state_dict(sauvegarde["optimizer_state_dict"])
@@ -266,8 +317,12 @@ def main():
         depart = sauvegarde["etape"]
 
     print(f"Appareil : {appareil}")
-    print(f"Paires : {len(exemples):,} ; conversations : {len(conversations):,} ; "
-          f"entraînement : {len(entrainement):,} ; validation : {len(validation):,}")
+    nombre_conversations = sum(len(ids) for ids in groupes.values())
+    print(f"Paires : {len(exemples):,} ; conversations : {nombre_conversations:,} ; "
+          f"entraînement : {len(entrainement):,} ; validation : {len(validation):,} ; "
+          f"test : {len(test):,}")
+    print(f"SHA-256 corpus : {empreinte_corpus}")
+    print(f"Découpage fixe enregistré dans : {manifeste}")
     print(f"Paramètres du GPT : {nombre_parametres(modele):,}")
     print(f"Objectif : {args.objectif} ; lambda JEPA : {args.lambda_jepa if args.objectif == 'jepa' else 0}")
     print("Base inchangée :", args.base)
@@ -317,10 +372,20 @@ def main():
                 f"durée : {time.time() - debut_temps:.0f} s"
             )
             sauvegarder(args.checkpoint, modele, optimiseur, professeur, predicteur,
-                        configuration, args.objectif, etape + 1)
+                        configuration, args.objectif, etape + 1, {
+                            "graine": args.graine,
+                            "corpus_sha256": empreinte_corpus,
+                            "methode_split": METHODE_SPLIT,
+                        })
 
-    exemple = exemples[validation[0]][4]
-    print("\nContexte de validation :", exemple)
+    perte_test, _ = calculer_pertes(
+        modele, professeur, predicteur, exemples, test[:128], eos,
+        args.taille_lot, appareil, args.objectif, args.lambda_jepa,
+    )
+    print(f"Test final — perte réponse : {perte_test:.4f}")
+
+    exemple = exemples[test[0]][4]
+    print("\nQuestion de test :", exemple)
     print("Réponse générée :", generer(
         modele, tokenizer, exemple, appareil,
         configuration["contexte"], eos,
