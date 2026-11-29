@@ -112,11 +112,7 @@ Both runs used the same base checkpoint, tokenizer, corpus bytes, seed 42, conve
 
 At 500 updates, JEPA again improves its own latent objective but gives no response-loss gain; the test difference is +0.0019 against JEPA. This is a short diagnostic run, not a broad conclusion. Both generated outputs still repeat phrases. The BPE chat now loads the fine-tuned GPT checkpoint explicitly; the older `poumgpt.chat` still belongs to the character-level model.
 
-The BPE chat can be launched with the local classical checkpoint:
-
-```bash
-python -m poumgpt.chat_bpe --checkpoint checkpoints/dialogue_full_s42_classique_500.pth
-```
+The BPE chat can load either fine-tuned checkpoint; the final 5,000-update command is recorded below.
 
 ### Reproduction
 
@@ -134,3 +130,23 @@ python -m poumgpt.finetune_jepa --objectif jepa --corpus data/dialogues_10m_audi
 ```
 
 The next research step is to curate a source-aware subset and create a small, fixed set of prompts with human-reviewed reference answers. The metadata audit found that labels alone are not quality labels: for example, one `chatbot/chatbot` logic-inference answer is malformed, while sampled examples from several other sources are readable. Therefore, do not filter on `author=human` alone; judge representative examples by source and task before training again.
+
+
+## Corrected corpus: paired 5,000-update continuation
+
+The two 500-update checkpoints above were resumed on the same fixed split until each reached 5,000 total updates. The AdamW states were retained. The process was restarted with seed 42, so dropout random-number state was reinitialized at the resume boundary; these are paired practical runs, not bit-for-bit continuations of uninterrupted jobs.
+
+| Objective | Validation response loss at 5,000 | Fixed test response loss | Change vs. classical test | JEPA validation loss | Total wall time, approximate |
+|---|---:|---:|---:|---:|---:|
+| Next-token only | 3.1969 | 3.1796 | — | — | 4m 38s |
+| Next-token + JEPA (λ = 0.1) | 3.1975 | 3.1803 | +0.0007 | 0.3557 | 6m 58s |
+
+The response losses are essentially tied; the test difference slightly favors next-token-only training. The JEPA objective improves its own latent metric but does not improve the measured response loss. Both greedy test generations still repeat the phrase “code de données.” Lower token loss therefore does not yet mean a useful answer. The next experiment should improve and evaluate the dialogue targets, not scale up this auxiliary loss.
+
+Launch the 5,000-update classical checkpoint in the BPE chat with:
+
+```bash
+python -m poumgpt.chat_bpe --checkpoint checkpoints/dialogue_full_s42_classique_5000.pth
+```
+
+Use `/reset` before comparing prompts so old greetings and generated answers do not occupy the context window.
