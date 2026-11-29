@@ -31,15 +31,17 @@ PoumGPT/
 ## État actuel
 
 - Modèle : un petit Transformer caractère par caractère, initialisé au hasard.
-- Taille observée : 62 723 paramètres. « 9B » désigne environ 9 milliards de paramètres ; ce nombre ne mesure pas la fenêtre de contexte.
+- Taille observée : environ 75 011 paramètres après l'extension de la fenêtre. « 9B » désigne environ 9 milliards de paramètres ; ce nombre ne mesure pas la fenêtre de contexte.
 - Tokenizer : un caractère reconnu vaut un « caractère-token ». Le modèle n'utilise pas encore les tokens de mots ou de sous-mots des grands LLM.
-- Contexte : 64 caractères-tokens maximum. Lorsqu'une conversation est plus longue, le code garde son suffixe pour la génération.
+- Contexte : 256 caractères-tokens maximum. Lorsqu'une conversation est plus longue, le code garde son suffixe pour la génération. Ce sont des caractères, pas les tokens de mots ou sous-mots d'un LLM.
 - Données : `data/corpus.txt` est l'ancien extrait de démonstration (266 537 caractères à la dernière mesure). Le projet peut aussi extraire jusqu'à 5 millions de caractères dans `data/corpus_5m.txt`. Les textes du jeu de données sont issus d'OCR et peuvent contenir des erreurs.
 - Entraînement : `train.py` recharge le checkpoint et l'état de l'optimiseur s'ils existent, puis poursuit l'entraînement.
 - Chat : `chat.py` charge les poids et passe en mode évaluation. Les messages du chat ne mettent pas à jour les paramètres.
 - Rôles : l'historique JSON contient des rôles `system`, `user` et `assistant`, mais leurs noms sont encore du texte ordinaire pour ce tokenizer.
 - Génération : le chat échantillonne les caractères et applique une contrainte anti-répétition. Cela modifie le choix des sorties, pas ce que le modèle a appris.
 - Matériel : PyTorch utilise MPS, donc le GPU Apple. Le Neural Engine n'est pas utilisé par cette boucle d'entraînement PyTorch.
+- Dialogue : une étape séparée peut extraire des exemples français « user/assistant » du jeu [French Instruct](https://huggingface.co/datasets/angeluriot/french_instruct), puis entraîner le même modèle sur ces échanges. Ce corpus indique une licence MIT, mais mélange des sources humaines et générées, dont des traductions ; les réponses restent expérimentales.
+- Résultat observé : après l'ajustement sur les livres et 2 millions de caractères de dialogues, le test « Bonjour, comment vas-tu ? » produit encore une suite incohérente. L'apprentissage du format de dialogue n'est donc pas encore une capacité de réponse fiable.
 
 ## Lancer le projet
 
@@ -83,6 +85,22 @@ python -m poumgpt.train --corpus data/corpus_5m.txt
 
 Augmenter le corpus diversifie les exemples possibles, mais ne rend pas à lui seul le modèle plus gros ou conversationnel. Il faut ensuite mesurer la perte sur un texte de validation qu'il n'a pas vu.
 
+### Lui apprendre le format question-réponse
+
+Une fenêtre plus grande lui permet de voir davantage de texte ; elle ne lui apprend pas à répondre. Extraire séparément jusqu'à 2 millions de caractères de dialogues d'entraînement :
+
+```bash
+python -m poumgpt.extraire_dialogues
+```
+
+Puis faire un ajustement léger sur les dialogues. Le script garde les poids et prolonge l'embedding positionnel de 64 à 256 caractères ; quand la forme du modèle change, il réinitialise l'état de l'optimiseur, pas les poids appris :
+
+```bash
+python -m poumgpt.train --corpus data/dialogues_2m.txt --etapes 1000 --taux-apprentissage 0.0003 --reinitialiser-optimiseur
+```
+
+Cette expérience doit apprendre des régularités de dialogue, pas le raisonnement général. Le petit modèle peut produire des réponses mieux formatées sans devenir un assistant fiable.
+
 Installer les dépendances dans un nouvel environnement Python 3.11 ou ultérieur :
 
 ```bash
@@ -103,6 +121,6 @@ python -m pip install -r requirements.txt
 
 Lire cette section avant de modifier le code. L'utilisateur apprend en faisant et en observant : expliquer l'idée, effectuer une seule étape, lui faire lancer l'expérience et discuter du résultat avant de poursuivre. Éviter les gros changements inexpliqués.
 
-Point de reprise conseillé : extraire le corpus de 5 millions de caractères avec `python -m poumgpt.extraire`, regarder le nombre de livres et le temps pris, puis entraîner avec `python -m poumgpt.train --corpus data/corpus_5m.txt`. Comparer la perte et les générations avec le petit corpus. Expliquer que MPS utilise le GPU Apple et pourquoi le multithreading CPU n'est pas automatiquement un gain avant de modifier la boucle d'entraînement.
+Point de reprise conseillé : le checkpoint local a une fenêtre de 256 caractères, 75 011 paramètres, et a été ajusté sur des dialogues français. Un essai de salutation reste incohérent. Expliquer pourquoi le contexte ne remplace ni la capacité du modèle ni un entraînement adapté ; prochaine étape : comparer les pertes sur validation, puis augmenter progressivement la capacité et étudier un tokenizer sous-mots, en gardant le checkpoint actuel comme référence. L'utilisateur veut comprendre et observer chaque étape ; ne pas faire de gros changements silencieux.
 
 Ne pas versionner `data/corpus.txt`, `checkpoints/*.pth`, `conversations/*.json`, `.venv/` ou `archive/`. Ils sont locaux et déjà exclus par `.gitignore`.

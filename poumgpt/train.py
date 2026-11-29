@@ -10,7 +10,7 @@ from .modele import MiniTransformer
 
 
 # Réglages
-TAILLE_CONTEXTE = 64
+TAILLE_CONTEXTE = 256
 TAILLE_LOT = 16
 TAILLE_EMBEDDING = 64
 TETES = 4
@@ -26,8 +26,26 @@ analyseur.add_argument(
     default=FICHIER_CORPUS,
     help="fichier texte à utiliser (par défaut : data/corpus.txt)",
 )
+analyseur.add_argument(
+    "--etapes",
+    type=int,
+    default=ETAPES,
+    help=f"nombre d'étapes d'entraînement (défaut : {ETAPES})",
+)
+analyseur.add_argument(
+    "--taux-apprentissage",
+    type=float,
+    default=0.001,
+    help="taux d'apprentissage (défaut : 0.001)",
+)
+analyseur.add_argument(
+    "--reinitialiser-optimiseur",
+    action="store_true",
+    help="garder les poids du modèle mais repartir avec un optimiseur neuf",
+)
 arguments = analyseur.parse_args()
 FICHIER_CORPUS = arguments.corpus
+ETAPES = arguments.etapes
 
 appareil = "mps" if torch.backends.mps.is_available() else "cpu"
 print("Appareil :", appareil)
@@ -50,7 +68,14 @@ else:
     # Pour l'ancienne sauvegarde, qui ne contenait pas encore l'alphabet.
     tokenizer = CharacterTokenizer.depuis_texte(texte)
 
-identifiants = torch.tensor(tokenizer.encoder(texte), dtype=torch.long)
+liste_identifiants = tokenizer.encoder(texte)
+identifiants = torch.tensor(liste_identifiants, dtype=torch.long)
+caracteres_inconnus = len(texte) - len(liste_identifiants)
+if caracteres_inconnus:
+    print(
+        f"Caractères ignorés, absents du vocabulaire : {caracteres_inconnus:,} "
+        f"({caracteres_inconnus / len(texte):.2%})"
+    )
 
 if len(identifiants) <= TAILLE_CONTEXTE + 1:
     raise ValueError("Le corpus est trop court pour entraîner le modèle.")
@@ -67,18 +92,51 @@ print(
     sum(p.numel() for p in modele.parameters()),
 )
 
-optimiseur = torch.optim.AdamW(modele.parameters(), lr=0.001)
+optimiseur = torch.optim.AdamW(
+    modele.parameters(),
+    lr=arguments.taux_apprentissage,
+)
 
 # Recharge les poids déjà appris.
 if ancienne_sauvegarde is not None:
     if "model_state_dict" in ancienne_sauvegarde:
-        poids = ancienne_sauvegarde["model_state_dict"]
+        poids = dict(ancienne_sauvegarde["model_state_dict"])
+        positions_anciennes = poids["positions.weight"]
+        contexte_modifie = positions_anciennes.shape != modele.positions.weight.shape
+
+        if contexte_modifie:
+            positions_nouvelles = modele.positions.weight.detach().clone()
+            positions_a_garder = min(
+                positions_anciennes.shape[0], positions_nouvelles.shape[0]
+            )
+            positions_nouvelles[:positions_a_garder] = positions_anciennes[
+                :positions_a_garder
+            ]
+            poids["positions.weight"] = positions_nouvelles
+            print(
+                "Fenêtre élargie :",
+                f"{positions_anciennes.shape[0]} → {positions_nouvelles.shape[0]} caractères.",
+            )
+
         modele.load_state_dict(poids)
 
-        if "optimizer_state_dict" in ancienne_sauvegarde:
+        reinitialiser_optimiseur = (
+            contexte_modifie or arguments.reinitialiser_optimiseur
+        )
+        if (
+            "optimizer_state_dict" in ancienne_sauvegarde
+            and not reinitialiser_optimiseur
+        ):
             optimiseur.load_state_dict(
                 ancienne_sauvegarde["optimizer_state_dict"]
             )
+        elif reinitialiser_optimiseur:
+            print(
+                "Optimiseur réinitialisé ; les poids appris du modèle sont conservés."
+            )
+
+        for groupe in optimiseur.param_groups:
+            groupe["lr"] = arguments.taux_apprentissage
 
         print("Modèle rechargé : l'entraînement continue.")
     else:
