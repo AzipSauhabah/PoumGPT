@@ -7,6 +7,7 @@ import torch.nn.functional as F
 
 from .tokenizer import CharacterTokenizer
 from .modele import MiniTransformer
+from .appareil import choisir_appareil
 
 
 # Réglages
@@ -47,7 +48,7 @@ arguments = analyseur.parse_args()
 FICHIER_CORPUS = arguments.corpus
 ETAPES = arguments.etapes
 
-appareil = "mps" if torch.backends.mps.is_available() else "cpu"
+appareil = choisir_appareil()
 print("Appareil :", appareil)
 print("Corpus :", FICHIER_CORPUS)
 

@@ -147,6 +147,12 @@ Le nouveau run n'utilise pour l'instant **qu'un seul corpus** : `data/corpus_100
 5. **Mesurer l'erreur et apprendre.** La fonction de perte est l'entropie croisée entre les distributions prédites et le vrai prochain token. La rétropropagation calcule l'effet de cette erreur sur les poids ; AdamW les ajuste. À l'étape zéro, les poids du nouveau modèle sont initialisés au hasard. MPS exécute les opérations du modèle sur le GPU Apple.
 6. **Vérifier et sauvegarder.** Toutes les 250 étapes, le programme mesure la perte sur des fenêtres d'entraînement et de validation, puis sauvegarde poids et état de l'optimiseur dans `checkpoints/gpt_bpe.pth`. Une perte qui baisse signifie que le prochain token est mieux prédit sur ces textes ; cela ne prouve pas encore que le modèle sache répondre à une question.
 
+### Quel processeur exécute les calculs ?
+
+`poumgpt/appareil.py` choisit automatiquement CUDA, puis MPS, puis CPU. Sur le Mac M5 Max, PyTorch ne trouve pas CUDA et choisit MPS. Les 48 Go sont de la mémoire unifiée partagée par le CPU et le GPU Apple, pas 48 Go de VRAM distincte. Sur un PC NVIDIA, si PyTorch a été installé avec le support CUDA, `torch.cuda.is_available()` devient vrai et le modèle ainsi que chaque lot sont envoyés sur la carte avec `.to("cuda")`. La lecture du fichier et la tokenisation se font encore côté CPU ; les calculs lourds du Transformer se font sur le GPU.
+
+Je n'ai pas accès au PC distant. Pour connaître son GPU et sa VRAM, lancer `nvidia-smi` dans PowerShell ou un terminal Linux. Il faudra créer un environnement Python séparé sur ce PC, installer la version PyTorch CUDA correspondant à son système et vérifier `torch.cuda.is_available()`. Utiliser le sélecteur officiel PyTorch pour obtenir la bonne commande : [installation locale PyTorch](https://pytorch.org/get-started/locally/). Les dossiers `data/` et `checkpoints/` sont ignorés par Git ; pour reprendre l'entraînement sur une autre machine, y copier `corpus_100m.txt`, `tokenizer_bpe.json` et `gpt_bpe.pth`. Le code sélectionnera alors CUDA sur le PC ou MPS sur le Mac.
+
 Pour plusieurs corpus, la prochaine évolution sera de construire un mélange explicite — par exemple livres, encyclopédies et code — avec une proportion définie pour chacun. Il faudra l'indiquer dans ce README, car le choix et le poids de chaque source changent ce que le modèle apprend.
 
 ### État du run depuis zéro

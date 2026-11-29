@@ -6,6 +6,7 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
+from .appareil import choisir_appareil
 from .gpt_bpe import GPTBPE, nombre_parametres
 
 
@@ -139,7 +140,7 @@ def main():
     print(f"Tokens BPE : {len(identifiants):,}")
     print(f"Entraînement : {len(donnees_train):,} tokens ; validation : {len(donnees_validation):,} tokens")
 
-    appareil = "mps" if torch.backends.mps.is_available() else "cpu"
+    appareil = choisir_appareil()
     print("Appareil :", appareil)
     configuration = {
         **CONFIGURATION_DEFAUT,

@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from .tokenizer import CharacterTokenizer
 from .modele import MiniTransformer
 from .terminal_ui import TerminalUI
+from .appareil import choisir_appareil
 
 
 RACINE_PROJET = Path(__file__).resolve().parent.parent
@@ -17,7 +18,7 @@ NOUVEAUX_TOKENS = 120
 TEMPERATURE = 0.8
 TAILLE_NGRAMME_ANTI_REPETITION = 12
 
-appareil = "mps" if torch.backends.mps.is_available() else "cpu"
+appareil = choisir_appareil()
 sauvegarde = torch.load(FICHIER_MODELE, map_location=appareil)
 
 tokenizer = CharacterTokenizer(sauvegarde["alphabet"])
