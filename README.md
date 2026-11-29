@@ -117,10 +117,48 @@ python -m pip install -r requirements.txt
 6. Vérifier explicitement que l'inférence du chat ne change ni les poids ni le checkpoint.
 7. Comparer le temps d'entraînement sur MPS et CPU avant d'ajouter du parallélisme. Sur ce Mac, PyTorch entraîne déjà sur le GPU Apple via MPS ; le Neural Engine n'est pas pris en charge par cette boucle. Les étapes de descente de gradient dépendent les unes des autres, donc les répartir naïvement sur plusieurs cœurs ne les accélère pas. Le parallélisme CPU peut être étudié ensuite pour préparer les lots, avec une mesure de temps à l'appui.
 
+## Préentraîner un GPT BPE depuis zéro
+
+Le mini-Transformer caractère précédent est une première expérience de préentraînement depuis une initialisation aléatoire. Il n'a que 75 011 paramètres et son vocabulaire est rudimentaire. Le programme `poumgpt.pretrain_bpe` constitue une expérience séparée : tokenizer BPE entraîné sur le corpus, nouveau Transformer de 4 blocs et 5 millions de paramètres, puis prédiction du token suivant. Aucun poids de Qwen, Mistral ou autre modèle n'est importé.
+
+Installer la nouvelle dépendance puis extraire 100 millions de caractères (environ 100 Mo de texte) du corpus PleIAs, en gardant les petits fichiers existants :
+
+```bash
+python -m pip install -r requirements.txt
+python -m poumgpt.extraire --max-caracteres 100000000 --sortie data/corpus_100m.txt
+```
+
+Le préentraînement par défaut exécute 5 000 étapes sur MPS quand il est disponible. Il sauvegarde le modèle BPE dans un nouveau checkpoint et affiche la perte d'entraînement, la perte de validation et un exemple de génération :
+
+```bash
+python -m poumgpt.pretrain_bpe --corpus data/corpus_100m.txt
+```
+
+Si la commande s'interrompt, la relancer reprend le checkpoint. `--recommencer` entraîne de nouveau le tokenizer et repart avec des poids aléatoires. Ce petit modèle sert à apprendre le pipeline ; 5 millions de paramètres ne donnent pas la capacité d'un modèle de plusieurs milliards, et les livres ne lui enseignent pas encore à suivre des consignes.
+
+### Algorithme de préentraînement, étape par étape
+
+Le nouveau run n'utilise pour l'instant **qu'un seul corpus** : `data/corpus_100m.txt`, extrait de PleIAs/French-PD-Books. Le fichier fait 100 millions de caractères, environ 98 Mo en UTF-8. Il ne mélange pas encore plusieurs corpus, et n'utilise pas les dialogues extraits pour l'ancienne expérience caractère.
+
+1. **Apprendre le tokenizer.** `tokenizers` apprend un vocabulaire BPE de 8 000 entrées sur le texte : il regroupe les octets fréquents en morceaux réutilisables (lettres, terminaisons, mots fréquents). Le vocabulaire est appris sur ce corpus, pas copié d'un autre modèle.
+2. **Transformer le texte en nombres.** Chaque morceau devient un identifiant. Le fichier donne environ 30,8 millions de tokens BPE. Le code réserve les derniers 2 % des identifiants pour suivre une perte de validation ; les poids ne sont entraînés que sur les premiers 98 %. Le tokenizer est appris avant cette séparation et voit donc tout le fichier ; la validation est tenue à l'écart des poids du GPT, mais pas strictement inconnue du tokenizer.
+3. **Échantillonner des exemples.** À chaque étape, le code choisit 16 fenêtres de 257 identifiants dans la partie entraînement. Pour chaque fenêtre, `x` contient les 256 premiers tokens et `y` les mêmes tokens décalés d'un cran. Exemple : `x = [A, B, C]`, `y = [B, C, D]`.
+4. **Calculer une prédiction causale.** Le Transformer possède 4 blocs, 4 têtes d'attention, une largeur de 256 et une fenêtre de 256 tokens. Le masque causal empêche chaque position de regarder les tokens qui viennent après elle. Chaque bloc combine attention, résidus, normalisation et un réseau feed-forward. L'embedding des tokens sert aussi de matrice de sortie.
+5. **Mesurer l'erreur et apprendre.** La fonction de perte est l'entropie croisée entre les distributions prédites et le vrai prochain token. La rétropropagation calcule l'effet de cette erreur sur les poids ; AdamW les ajuste. À l'étape zéro, les poids du nouveau modèle sont initialisés au hasard. MPS exécute les opérations du modèle sur le GPU Apple.
+6. **Vérifier et sauvegarder.** Toutes les 250 étapes, le programme mesure la perte sur des fenêtres d'entraînement et de validation, puis sauvegarde poids et état de l'optimiseur dans `checkpoints/gpt_bpe.pth`. Une perte qui baisse signifie que le prochain token est mieux prédit sur ces textes ; cela ne prouve pas encore que le modèle sache répondre à une question.
+
+Pour plusieurs corpus, la prochaine évolution sera de construire un mélange explicite — par exemple livres, encyclopédies et code — avec une proportion définie pour chacun. Il faudra l'indiquer dans ce README, car le choix et le poids de chaque source changent ce que le modèle apprend.
+
+### État du run depuis zéro
+
+Le checkpoint `checkpoints/gpt_bpe.pth` a été préentraîné pendant **20 000 étapes** sur ce seul corpus. La perte observée sur les fenêtres de validation est passée d'environ **9,03 avant apprentissage à 3,44** à l'étape 20 000. Une génération commence par « Il était une fois la nature que la loi ne laissait pas… » : elle contient des enchaînements plus proches du français que le mini-modèle caractère, mais le sens reste instable. C'est une complétion de textes littéraires, pas encore un assistant conversationnel.
+
+Les grands modèles gardent souvent un objectif de préentraînement apparenté, mais l'ensemble est beaucoup plus vaste : plus de paramètres, de données, de calcul et de filtrage, puis du post-entraînement sur des exemples de consignes et des préférences. Le rapport public de GPT‑4 le décrit comme un Transformer entraîné à prédire le prochain token, puis aligné par post-entraînement ; il précise aussi que de nombreux détails d'architecture restent non publiés. Claude Code est un agent de programmation qui entoure Claude d'outils et de gestion de contexte : [rapport GPT‑4](https://cdn.openai.com/papers/gpt-4.pdf), [présentation d'Anthropic sur Claude Code](https://www.anthropic.com/research/claude-code-best-practices).
+
 ## Reprise pour une prochaine session
 
 Lire cette section avant de modifier le code. L'utilisateur apprend en faisant et en observant : expliquer l'idée, effectuer une seule étape, lui faire lancer l'expérience et discuter du résultat avant de poursuivre. Éviter les gros changements inexpliqués.
 
-Point de reprise conseillé : le checkpoint local a une fenêtre de 256 caractères, 75 011 paramètres, et a été ajusté sur des dialogues français. Un essai de salutation reste incohérent. Expliquer pourquoi le contexte ne remplace ni la capacité du modèle ni un entraînement adapté ; prochaine étape : comparer les pertes sur validation, puis augmenter progressivement la capacité et étudier un tokenizer sous-mots, en gardant le checkpoint actuel comme référence. L'utilisateur veut comprendre et observer chaque étape ; ne pas faire de gros changements silencieux.
+Point de reprise conseillé : l'objectif est de préentraîner un modèle propre depuis zéro, sans charger de poids préentraînés externes. Le GPT BPE a atteint 20 000 étapes sur un seul corpus littéraire ; le checkpoint local est ignoré par Git. Prochaine étape possible : mesurer sur d'autres textes français jamais vus, puis ajouter d'autres corpus avec une proportion contrôlée et comparer l'effet sur validation et génération. L'ajustement sur dialogues viendra séparément après le préentraînement, si l'on veut qu'il suive des questions. L'utilisateur veut comprendre et constater chaque étape ; expliquer le résultat avant de proposer la suivante.
 
 Ne pas versionner `data/corpus.txt`, `checkpoints/*.pth`, `conversations/*.json`, `.venv/` ou `archive/`. Ils sont locaux et déjà exclus par `.gitignore`.
