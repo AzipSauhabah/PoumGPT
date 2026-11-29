@@ -72,6 +72,20 @@ python -m poumgpt.finetune_jepa --objectif jepa --corpus data/dialogues_10m.txt 
 
 The split tests run with `python -m unittest discover -s tests -v`.
 
+## Longer classical dialogue fine-tuning control
+
+To check whether the 500-step runs were simply too short, the classical objective was continued on the same 10-million-character corpus and the same fixed split. Starting from the same base model and seed 42:
+
+| Total update steps | Validation response loss | Fixed test response loss | Generated response |
+|---:|---:|---:|---|
+| 500 | 3.7309 | 3.6590 | Repeated malformed rule using `x_10` |
+| 2,000 | 3.4099 | 3.3072 | Repeated malformed rule using `x_14` |
+| 5,000 | 3.2147 | 3.0698 | Repeated malformed rule using `x_15` |
+
+The 2,000-step run started from the base checkpoint. The 5,000-step run resumed from that checkpoint and retained its AdamW state. The evaluation set did not change. The training loss fell on held-out text, but the generated answer still failed to solve the logic question and repeated itself. This shows measurable progress in next-token prediction, not a reliable improvement in assistant behavior. The 5,000-step result is a classical baseline; JEPA has not yet been run for 5,000 steps.
+
+This result argues against changing architecture or increasing the JEPA weight before checking the dialogue targets. A sample audit found that the 10M-character corpus mixes ordinary explanations with symbolic logic questions and some visibly noisy answers (for example, a fruit-counting answer mistranslates “buckets” as “breasts”). The next useful experiment is to inspect and filter the dialogue examples, then test a cleaner, smaller SFT set against this recorded baseline.
+
 ## Next step
 
 Have a human compare anonymized outputs for the same fixed test prompts. If both methods remain equally poor, the next improvement should target dialogue learning and evaluation rather than increasing the JEPA weight. A longer training run can then be tested while keeping this test set untouched.

@@ -234,6 +234,7 @@ def main():
     parser.add_argument("--base", type=Path, default=RACINE / "checkpoints" / "gpt_30m_wikipedia.pth")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--etapes", type=int, default=500)
+    parser.add_argument("--frequence-sauvegarde", type=int, default=500)
     parser.add_argument("--taille-lot", type=int, default=4)
     parser.add_argument("--taux-apprentissage", type=float, default=1e-5)
     parser.add_argument("--lambda-jepa", type=float, default=0.1)
@@ -241,6 +242,9 @@ def main():
     parser.add_argument("--graine", type=int, default=42)
     parser.add_argument("--reprendre", action="store_true")
     args = parser.parse_args()
+
+    if args.etapes <= 0 or args.frequence_sauvegarde <= 0:
+        raise ValueError("--etapes et --frequence-sauvegarde doivent être positifs.")
 
     for fichier in (args.corpus, args.tokenizer, args.base):
         if not fichier.is_file():
@@ -371,6 +375,8 @@ def main():
                 f"validation réponse : {val_lm:.4f}; validation JEPA : {val_jepa:.4f}; "
                 f"durée : {time.time() - debut_temps:.0f} s"
             )
+
+        if (etape + 1) % args.frequence_sauvegarde == 0 or etape == depart + args.etapes - 1:
             sauvegarder(args.checkpoint, modele, optimiseur, professeur, predicteur,
                         configuration, args.objectif, etape + 1, {
                             "graine": args.graine,
