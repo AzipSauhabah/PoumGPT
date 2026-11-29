@@ -21,11 +21,45 @@ RACINE = Path(__file__).resolve().parent.parent
 METHODE_SPLIT = "sha256-conversation-prefix-mod-100-v1"
 
 
+def lire_blocs_corpus(chemin: Path):
+    """Lit les conversations sans confondre les paragraphes et leurs frontières."""
+    chemin_meta = chemin.with_suffix(chemin.suffix + ".metadata.jsonl")
+    if not chemin_meta.is_file():
+        # Compatibilité avec les anciens corpus, dont les frontières sont ambiguës.
+        return chemin.read_text(encoding="utf-8").split("\n\n")
+
+    texte = chemin.read_bytes().decode("utf-8")
+    metadonnees = [
+        json.loads(ligne)
+        for ligne in chemin_meta.read_text(encoding="utf-8").splitlines()
+        if ligne.strip()
+    ]
+    blocs = []
+    position = 0
+    for index, meta in enumerate(metadonnees):
+        longueur = meta.get("caracteres")
+        if not isinstance(longueur, int) or longueur < 0:
+            raise ValueError(f"Longueur invalide dans {chemin_meta}, entrée {index}.")
+        bloc_brut = texte[position:position + longueur]
+        if len(bloc_brut) != longueur:
+            raise ValueError(f"Le corpus est plus court que ses métadonnées à l'entrée {index}.")
+        position += longueur
+        empreinte = hashlib.sha256(bloc_brut.strip().encode("utf-8")).hexdigest()
+        if empreinte != meta.get("conversation_sha256"):
+            raise ValueError(f"Empreinte incohérente dans {chemin_meta}, entrée {index}.")
+        blocs.append(bloc_brut.replace("\r\n", "\n").replace("\r", "\n"))
+
+    if position != len(texte):
+        raise ValueError(
+            f"Le corpus contient {len(texte) - position} caractères sans métadonnées."
+        )
+    return blocs
+
+
 def lire_paires(chemin: Path) -> list[tuple[str, str, str]]:
     """Lit les tours et garde l'identifiant du dialogue pour éviter les fuites."""
     paires = []
-    texte = chemin.read_text(encoding="utf-8")
-    blocs = texte.split("\n\n")
+    blocs = lire_blocs_corpus(chemin)
     roles = ("system:", "user:", "assistant:")
 
     for bloc in blocs:
