@@ -161,3 +161,24 @@ With the same 5,000-update checkpoint, prompt `ça va ?`, and fixed seed on CPU,
 A configurable no-repeat BPE-ngram mask was added to the chat as a decoding experiment. On three fixed-seed `bonjour` samples at temperature 0.8, the size-3 mask did not change the generated text. It can block an exact repeated three-token continuation when one occurs, but it does not add meaning or factual knowledge. We therefore record it as a presentation heuristic, not a model-quality result.
 
 A final paired decoding check used the same 5,000-update classical and JEPA checkpoints, a fresh `bonjour` prompt, temperature 0.8, top-k 40, the size-3 no-repeat mask, a 50-token limit, and the same sampling seed. Both produced the identical continuation: “Afin d'appeler une personne, une personne ne peut pas se connecter. Lorsque l'autre est plus facile, il est important de créer des images sur un site Web. …” This is one prompt only, but it agrees with the held-out losses: JEPA did not visibly improve this response.
+
+## Human-authored subset experiment
+
+The French Instruct card says `author` marks whether a record was written by a human or chatbot, while `style` describes answer style; it also notes that some source data was translated from English with the ChatGPT API ([dataset card](https://huggingface.co/datasets/angeluriot/french_instruct)). These are provenance annotations, not correctness labels.
+
+The new reproducible filter kept all records with `author=human` and retained their metadata: 2,470 conversations, 2,472 response turns, and 2,899,970 characters. The fixed split has 1,994 train, 241 validation, and 237 test response turns. A sample audit still found weak examples, so this filter is an experiment rather than a claim that human authorship guarantees quality.
+
+Two 2,000-update classical runs used this exact subset, seed 42, and the same tokenizer and optimizer settings. Only the pretraining checkpoint changed:
+
+| Base checkpoint | Validation response loss before → after | Test response loss | Generated test answer |
+|---|---:|---:|---|
+| `gpt_30m_wikipedia.pth` | 4.4541 → 3.9287 | 3.8274 | “Il y a un peu de temps, mais il y a un peu de temps.” |
+| `gpt_30m_mix.pth` | 4.4851 → 3.9657 | 3.8921 | “Il y a beaucoup de choses…” repeated |
+
+On the three same-seed chat prompts (`bonjour`, `ça va ?`, `Quel âge as-tu ?`), neither checkpoint produced a relevant answer; both often began with unrelated generic text. The human-authored subset and the mixed pretraining checkpoint therefore did not make PoumGPT substantially more conversational. This negative result rules out a simple provenance filter or base-checkpoint swap as the next fix. The next step is human quality review of a small instruction set, followed by a fixed prompt comparison, before spending more compute.
+
+Recreate the subset with:
+
+```bash
+python -m poumgpt.filtrer_dialogues --auteur human --style all --sortie data/dialogues_human_authored.txt
+```
