@@ -374,6 +374,11 @@ def main():
         args.taille_lot, appareil, args.objectif, args.lambda_jepa,
     )
     print(f"Avant — validation réponse : {val_lm:.4f}; perte JEPA : {val_jepa:.4f}")
+    test_lm_initial, _ = calculer_pertes(
+        modele, professeur, predicteur, exemples, test[:128], eos,
+        args.taille_lot, appareil, args.objectif, args.lambda_jepa,
+    )
+    print(f"Avant — test réponse : {test_lm_initial:.4f}")
     debut_temps = time.time()
     for etape in range(depart, depart + args.etapes):
         depart_lot = (etape * args.taille_lot) % len(entrainement)

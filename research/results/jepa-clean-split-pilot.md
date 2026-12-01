@@ -188,3 +188,23 @@ python -m poumgpt.filtrer_dialogues --auteur human --style all --sortie data/dia
 On 2026-12-01, a 27-pair review batch sampled from nine sources was assessed at the user's request. Twenty pairs were retained and seven rejected for errors, unsupported claims, dated or noisy content, or poor response quality. Several retained answers were edited to fix clear factual mistakes or remove irrelevant detail. The review CSV and resulting corpus are local files under `data/`, which is ignored by Git.
 
 This was an AI-assisted editorial pass, not an independent expert or human annotation. The corpus metadata records `revue_par=assistant_ia` and `revue_humaine=false`; these examples should not be described as human preference data. No fine-tuning or model evaluation has been run on this 20-pair corpus. At this size, training would mainly risk memorization, so it is a curated pilot set, not evidence that PoumGPT has improved.
+
+## Follow-up: 100-candidate dialogue curation and tiny training pilot
+
+A second local batch sampled 100 first-turn pairs from the existing human-authored subset, stratified across nine sources. After AI-assisted review, 52 were retained and 48 rejected; 23 retained answers were edited for clear errors, ambiguity, or relevance. Together with batch 01, the local reviewed corpus contains 72 pairs from 127 candidates (55 rejected). The CSVs and derived text are ignored by Git; the committed code and this report contain no dialogue text. This remains AI-assisted curation, not an independent human quality annotation.
+
+A single 100-update classical fine-tuning pilot used the 29,447,168-parameter Wikipedia checkpoint, MPS, seed 42, batch size 4, and learning rate 1e-5. The stable hash split contained 55 training, 12 validation, and 5 test pairs.
+
+| Measure | Before | After 100 updates |
+|---|---:|---:|
+| Validation response loss (12 examples) | 4.6711 | 4.1430 |
+| Test response loss (5 examples) | 4.7924 | 4.4915 |
+| Training token loss (last logged batch) | — | 3.6921 |
+
+The held-out losses decreased, but each evaluation set is tiny. On the fixed cancellation-letter test prompt, the base model generated a numeric repetition and the tuned model repeated “les deux mois de mars”; neither answered the request. This is not evidence of a useful chatbot improvement. It is consistent with the model shifting toward the small curated sample without learning a robust response skill. We should expand and independently review the data before any larger run, and keep judging generated answers alongside token loss.
+
+Reproduce the short run with:
+
+```bash
+python -m poumgpt.finetune_jepa --objectif classique --corpus data/dialogues_curated_72.txt --base checkpoints/gpt_30m_wikipedia.pth --tokenizer data/tokenizer_mix.json --checkpoint checkpoints/dialogue_curated_72_classique_s42_pilot.pth --graine 42 --etapes 100 --frequence-sauvegarde 100 --taille-lot 4
+```
