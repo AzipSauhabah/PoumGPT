@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 
-def appliquer(relecture: Path, sortie: Path, forcer: bool = False) -> None:
+def appliquer(relecture: Path, sortie: Path, forcer: bool = False, reviseur: str = "assistant_ia") -> None:
     with relecture.open(encoding="utf-8-sig", newline="") as fichier:
         lecteur = csv.DictReader(fichier)
         requis = {"id", "source", "author", "style", "question", "answer", "decision_keep_or_reject"}
@@ -59,8 +59,9 @@ def appliquer(relecture: Path, sortie: Path, forcer: bool = False) -> None:
                 "source": ligne.get("source", ""),
                 "author": ligne.get("author", ""),
                 "style": ligne.get("style", ""),
-                "origine_sha256": ligne.get("id", ""),
-                "revue_humaine": True,
+                "origine_id": ligne.get("id", ""),
+                "revue_humaine": reviseur == "humain",
+                "revue_par": reviseur,
             }, ensure_ascii=False) + "\n")
     temporaire.replace(sortie)
     temporaire_meta.replace(sortie_meta)
@@ -73,10 +74,11 @@ def main() -> None:
     racine = Path(__file__).resolve().parent.parent
     analyseur = argparse.ArgumentParser(description=__doc__)
     analyseur.add_argument("--relecture", type=Path, default=racine / "data" / "curation_review_batch_01.csv")
-    analyseur.add_argument("--sortie", type=Path, default=racine / "data" / "dialogues_human_reviewed.txt")
+    analyseur.add_argument("--sortie", type=Path, default=racine / "data" / "dialogues_curated.txt")
     analyseur.add_argument("--forcer", action="store_true", help="remplacer une sortie déjà présente")
+    analyseur.add_argument("--reviseur", choices=("assistant_ia", "humain"), default="assistant_ia")
     args = analyseur.parse_args()
-    appliquer(args.relecture, args.sortie, args.forcer)
+    appliquer(args.relecture, args.sortie, args.forcer, args.reviseur)
 
 
 if __name__ == "__main__":

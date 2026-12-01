@@ -182,3 +182,9 @@ Recreate the subset with:
 ```bash
 python -m poumgpt.filtrer_dialogues --auteur human --style all --sortie data/dialogues_human_authored.txt
 ```
+
+## Small dialogue curation pass
+
+On 2026-12-01, a 27-pair review batch sampled from nine sources was assessed at the user's request. Twenty pairs were retained and seven rejected for errors, unsupported claims, dated or noisy content, or poor response quality. Several retained answers were edited to fix clear factual mistakes or remove irrelevant detail. The review CSV and resulting corpus are local files under `data/`, which is ignored by Git.
+
+This was an AI-assisted editorial pass, not an independent expert or human annotation. The corpus metadata records `revue_par=assistant_ia` and `revue_humaine=false`; these examples should not be described as human preference data. No fine-tuning or model evaluation has been run on this 20-pair corpus. At this size, training would mainly risk memorization, so it is a curated pilot set, not evidence that PoumGPT has improved.
